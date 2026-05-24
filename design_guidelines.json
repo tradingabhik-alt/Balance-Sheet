@@ -1,0 +1,99 @@
+{
+  "theme": "light",
+  "archetype": "Archetype 1 (Organic & Earthy)",
+  "archetype_reasoning": "Accounting and CA firm tools require absolute trust, calmness, and stability. Dark mode feels too 'crypto' or 'fintech-bro', while pure white/blue feels too clinical. A warm stone/off-white background with deep forest green accents provides a grounded, highly professional and fatigue-reducing environment for long hours of audit work.",
+  "colors": {
+    "css_variables": {
+      "--background": "60 20% 98%",
+      "--foreground": "60 10% 10%",
+      "--card": "0 0% 100%",
+      "--card-foreground": "60 10% 10%",
+      "--popover": "0 0% 100%",
+      "--popover-foreground": "60 10% 10%",
+      "--primary": "150 40% 20%",
+      "--primary-foreground": "0 0% 100%",
+      "--secondary": "60 10% 92%",
+      "--secondary-foreground": "60 10% 10%",
+      "--muted": "60 10% 92%",
+      "--muted-foreground": "60 5% 45%",
+      "--accent": "60 10% 92%",
+      "--accent-foreground": "60 10% 10%",
+      "--destructive": "0 84% 60%",
+      "--destructive-foreground": "0 0% 98%",
+      "--border": "60 10% 88%",
+      "--input": "60 10% 88%",
+      "--ring": "150 40% 20%",
+      "--radius": "0.5rem"
+    },
+    "semantic": {
+      "confidence_high_bg": "bg-emerald-100",
+      "confidence_high_text": "text-emerald-800",
+      "confidence_med_bg": "bg-amber-100",
+      "confidence_med_text": "text-amber-800",
+      "confidence_low_bg": "bg-rose-100",
+      "confidence_low_text": "text-rose-800"
+    }
+  },
+  "typography": {
+    "font_family": {
+      "headings": "'Cabinet Grotesk', sans-serif",
+      "body": "'IBM Plex Sans', sans-serif"
+    },
+    "scale": {
+      "h1": "text-3xl sm:text-4xl tracking-tight font-medium",
+      "h2": "text-2xl sm:text-3xl tracking-tight font-medium",
+      "h3": "text-xl font-medium tracking-tight",
+      "body": "text-sm sm:text-base leading-relaxed",
+      "data_table": "text-sm tabular-nums tracking-normal"
+    },
+    "rules": "Never use Inter. Use IBM Plex Sans for all numerical data grids to ensure column alignment. Maintain tracking-tight for all Cabinet Grotesk headings. Avoid bolding everything; rely on font-medium for professional aesthetics."
+  },
+  "spacing_and_layout": {
+    "philosophy": "Control Room Grid. High density but optical clarity. Make every pixel count without feeling cluttered.",
+    "grid_system": "Use grid-cols-1 md:grid-cols-3 lg:grid-cols-4 for top-level metrics. Use bento layouts for file matching previews.",
+    "padding": "Generous outer padding (p-6 to p-8), tighter internal padding for tables (p-2 to p-4). Containers with borders must have p-6 minimum.",
+    "radius": "rounded-md (8px). Avoid completely sharp edges, but avoid pill-shaped buttons to maintain professional authority.",
+    "alignment": "Left-align all numerical text if displaying generic metrics, but right-align financial currency figures in tables."
+  },
+  "components": {
+    "general": "Use Shadcn UI components but heavily override borders and shadows to match the 'Organic & Earthy' theme. Avoid Vercel-look.",
+    "tables": "Must use sticky headers, hover:bg-muted/50 for rows. Right align financial figures. High contrast for column titles (uppercase tracking-widest text-xs text-muted-foreground).",
+    "cards": "Flat background (bg-card), 1px subtle border (border-border), NO strong shadow. shadow-sm at most.",
+    "buttons": "Primary: Deep Forest Green. Secondary: Soft Stone/Muted. Include hover state text colors explicitly (e.g., hover:bg-primary/90 hover:text-white).",
+    "drag_drop_zone": "Dashed border, border-2 border-muted hover:border-primary/50 transition-colors duration-200. p-12 text-center rounded-lg bg-card/50."
+  },
+  "motion_and_interaction": {
+    "hover_states": "Buttons must have explicit hover:text and hover:bg. e.g. hover:bg-primary/90.",
+    "transitions": "Use 'transition-all duration-200 ease-in-out' for all interactive elements.",
+    "micro_interactions": "Subtle -translate-y-[1px] on metric cards on hover to show interactivity."
+  },
+  "media": {
+    "image_urls": [
+      {
+        "url": "https://images.unsplash.com/photo-1558591710-4b4a1ae0f04d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxOTF8MHwxfHNlYXJjaHwxfHxhYnN0cmFjdCUyMHNvZnQlMjBnZW9tZXRyaWMlMjBzaGFwZXMlMjBiYWNrZ3JvdW5kJTIwZmluYW5jZXxlbnwwfHx8fDE3Nzk2MjAzODJ8MA&ixlib=rb-4.1.0&q=85",
+        "category": "empty_state_background",
+        "description": "Soft wavy lines white wall. Use as a subtle watermark or background for the login page or empty states."
+      },
+      {
+        "url": "https://images.pexels.com/photos/29474097/pexels-photo-29474097.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+        "category": "auth_hero",
+        "description": "Soft minimalistic 3D render of pastel geometric shapes. Use for the split-screen authentication page."
+      }
+    ],
+    "icons": {
+      "library": "@phosphor-icons/react",
+      "instruction": "Use Phosphor Icons (Duotone weight) for a high-end, professional look. Install via: yarn add @phosphor-icons/react"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Load Cabinet Grotesk and IBM Plex Sans fonts from Google Fonts / Fontshare.",
+    "Override tailwind.config.js to use the HSL variables specified in colors.",
+    "Apply Archetype 1: Organic & Earthy strictly. No neon, no #1B93A4 teal.",
+    "Use Phosphor icons for all iconography (yarn add @phosphor-icons/react).",
+    "All interactive elements MUST have data-testid attributes for E2E testing.",
+    "Implement tabular-nums for any accounting numbers in tables.",
+    "The Drag & Drop component should be the hero interaction on the main dashboard.",
+    "Tables should have sticky headers and handle large data gracefully without overlapping.",
+    "Do not use card component everywhere; go flat/rectangular in data-dense areas."
+  ]
+}
