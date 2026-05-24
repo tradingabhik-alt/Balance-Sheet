@@ -178,13 +178,29 @@ def _read_pdf_tally_format(filepath: str) -> List[Dict]:
                         debit = nums[0][1]
                         credit = nums[1][1]
 
-                # Group row detection: has BOTH dr and cr non-zero AND name is high-level
-                is_group_header = (debit > 0 and credit > 0)
+                # Group row detection: only treat as group header if name matches
+                # known TOP-LEVEL Tally categories. These are strictly groups in standard
+                # chart of accounts. Sub-ledgers like 'Cash-in-Hand' are leaves even if
+                # they share names with group categories.
+                GROUP_NAMES = {
+                    "capital account", "current liabilities", "current assets",
+                    "loans (liability)", "fixed assets", "investments",
+                    "duties & taxes", "duties and taxes",
+                    "branch / divisions", "suspense a/c",
+                    "indirect incomes", "indirect expenses",
+                    "direct incomes", "direct expenses",
+                    "purchase accounts", "sales accounts",
+                    "secured loans", "unsecured loans",
+                    "non-current liabilities", "non-current assets",
+                    "misc. expenses (asset)",
+                }
+                low_name = name.lower().strip()
+                is_group_header = (low_name in GROUP_NAMES)
                 if is_group_header:
                     current_group = name
-                    # Don't add as a leaf; the sub-rows will be processed
                     continue
 
+                # Otherwise, even if both Dr and Cr present, keep as NET balance ledger
                 balance = debit - credit
                 if abs(balance) < 0.005:
                     continue

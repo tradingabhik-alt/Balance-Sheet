@@ -73,37 +73,55 @@ def clone_workbook(src: str, dst: str) -> str:
 def _norm_header(s) -> str:
     if not isinstance(s, str):
         return ""
-    return re.sub(r"\s+", " ", s.lower().replace("\n", " ").strip())
+    n = re.sub(r"\s+", " ", s.lower().replace("\n", " ").strip())
+    # Strip trailing punctuation for matching
+    return re.sub(r"[\.\s]+$", "", n)
 
 
 def _detect_column_roles(ws, max_scan_rows: int = 15) -> Dict[int, str]:
     """
-    Scan top rows to identify role of each column:
-      - 'skip': non-financial (note no, sl no, particulars)
-      - 'value': financial (amount, as at, year)
-      - 'unknown'
+    Scan top rows to identify role of each column.
+    Strategy:
+      1. First pass: look for NON_FINANCIAL exact matches → mark as 'skip' (highest priority)
+      2. Second pass: look for FINANCIAL keywords in SHORT cells → mark as 'value'
+      3. Default: 'unknown'
+    Long titles (>30 chars) are ignored to avoid sheet-title false positives.
     """
     roles: Dict[int, str] = {}
     max_col = ws.max_column or 0
-    # For each column, check first 15 rows for any text matching known headers
+    scan_until = min(max_scan_rows, ws.max_row or 0)
+
     for col in range(1, max_col + 1):
-        role = "unknown"
-        for row in range(1, min(max_scan_rows, ws.max_row or 0) + 1):
+        # Pass 1: explicit non-financial headers
+        is_skip = False
+        for row in range(1, scan_until + 1):
             v = ws.cell(row=row, column=col).value
             if not isinstance(v, str):
                 continue
             n = _norm_header(v)
-            if not n:
+            if not n or len(n) > 30:  # skip long titles
                 continue
-            # Check exact non-financial
             if n in NON_FINANCIAL_HEADERS:
-                role = "skip"
+                is_skip = True
                 break
-            # Check financial header keywords
+        if is_skip:
+            roles[col] = "skip"
+            continue
+
+        # Pass 2: financial keyword headers (short cells only)
+        is_value = False
+        for row in range(1, scan_until + 1):
+            v = ws.cell(row=row, column=col).value
+            if not isinstance(v, str):
+                continue
+            n = _norm_header(v)
+            if not n or len(n) > 30:
+                continue
             if any(kw in n for kw in FINANCIAL_HEADER_KEYWORDS):
-                role = "value"
+                is_value = True
                 break
-        roles[col] = role
+        roles[col] = "value" if is_value else "unknown"
+
     return roles
 
 
@@ -131,11 +149,7 @@ def scan_input_cells(filepath: str) -> List[Dict]:
 
         for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
             # Leftmost text label as row label
-            label = None
-            for c in row:
-                if isinstance(c.value, str) and c.value.strip():
-                    label = c.value.strip()
-                    break
+            label = _extract_row_label(row)
 
             for c in row:
                 v = c.value
@@ -182,15 +196,193 @@ def scan_input_cells(filepath: str) -> List[Dict]:
     return cells
 
 
+def detect_year_columns(filepath: str) -> Dict[str, Dict[str, str]]:
+    """
+    For each sheet, detect which column is 'current year' and which is 'previous year'
+    by parsing header text containing year markers ('2025', '2024', etc.).
+    Returns: {sheet_name: {'current': 'E', 'prev': 'F'}}
+    """
+    import re as _re
+    wb = openpyxl.load_workbook(filepath, data_only=False, read_only=True)
+    result: Dict[str, Dict[str, str]] = {}
+
+    for ws in wb.worksheets:
+        col_years: Dict[int, int] = {}  # col -> year found in header
+        max_col = ws.max_column or 0
+        max_scan = min(15, ws.max_row or 0)
+
+        for r in range(1, max_scan + 1):
+            for c in range(1, max_col + 1):
+                v = ws.cell(row=r, column=c).value
+                if not isinstance(v, str):
+                    continue
+                # Skip long titles (sheet headings span multiple cols/rows)
+                if len(v) > 40:
+                    continue
+                # Look for year patterns like "31st March, 2025" or "2024" or "FY 2025"
+                matches = _re.findall(r"\b(19|20)(\d{2})\b", v)
+                if matches:
+                    year = int(matches[-1][0] + matches[-1][1])
+                    if 2000 <= year <= 2099:
+                        col_years[c] = max(col_years.get(c, 0), year)
+
+        if not col_years:
+            result[ws.title] = {"current": "E", "prev": "F"}  # default
+            continue
+
+        # The HIGHEST year is "current", second-highest is "prev"
+        sorted_cols = sorted(col_years.items(), key=lambda x: (-x[1], x[0]))
+        current_col_idx = sorted_cols[0][0]
+        prev_col_idx = None
+        # Find a different column with a lower year
+        for col, yr in sorted_cols[1:]:
+            if yr < sorted_cols[0][1]:
+                prev_col_idx = col
+                break
+
+        result[ws.title] = {
+            "current": openpyxl.utils.get_column_letter(current_col_idx),
+            "prev": openpyxl.utils.get_column_letter(prev_col_idx) if prev_col_idx else None,
+        }
+
+    wb.close()
+    return result
+
+
+def shift_comparative_columns(filepath: str, current_col: str = "E", prev_col: str = "F", per_sheet: Optional[Dict[str, Dict[str, str]]] = None) -> int:
+    """
+    Year-shift: Copy current-year column values into comparative-year column.
+    If per_sheet is provided (from detect_year_columns), uses per-sheet column letters.
+    Otherwise uses the global current_col/prev_col.
+    """
+    wb_data = openpyxl.load_workbook(filepath, data_only=True)
+    wb = openpyxl.load_workbook(filepath, data_only=False, keep_vba=False)
+    shifted = 0
+
+    for ws in wb.worksheets:
+        ws_data = wb_data[ws.title]
+        max_row = ws.max_row or 0
+
+        # Determine columns for this sheet
+        sheet_cols = (per_sheet or {}).get(ws.title, {})
+        cur_letter = sheet_cols.get("current") or current_col
+        prev_letter = sheet_cols.get("prev") or prev_col
+        if not cur_letter or not prev_letter:
+            continue
+        current_idx = openpyxl.utils.column_index_from_string(cur_letter)
+        prev_idx = openpyxl.utils.column_index_from_string(prev_letter)
+
+        for r in range(1, max_row + 1):
+            cur_cell = ws.cell(row=r, column=current_idx)
+            prev_cell = ws.cell(row=r, column=prev_idx)
+            cur_val = cur_cell.value
+            prev_val = prev_cell.value
+
+            if isinstance(cur_val, str) and cur_val.startswith("="):
+                computed = ws_data.cell(row=r, column=current_idx).value
+                if not isinstance(computed, (int, float)) or isinstance(computed, bool):
+                    continue
+                value_to_shift = computed
+            elif isinstance(cur_val, (int, float)) and not isinstance(cur_val, bool):
+                value_to_shift = cur_val
+            else:
+                continue
+
+            if isinstance(prev_val, str) and prev_val.startswith("="):
+                continue
+            if 1900 <= value_to_shift <= 2099 and float(value_to_shift).is_integer():
+                continue
+            if abs(value_to_shift) < 0.01:
+                continue
+
+            prev_cell.value = value_to_shift
+            shifted += 1
+
+    wb.save(filepath)
+    wb.close()
+    wb_data.close()
+    return shifted
+
+
+def _extract_row_label(row) -> str:
+    """Pick the BEST text label from a row.
+    Prefers strings with >=3 alphabetic chars (real labels) over short numeric prefixes like '(2)'.
+    """
+    best = None
+    for c in row:
+        v = c.value
+        if not isinstance(v, str):
+            continue
+        s = v.strip()
+        if not s or s.startswith("="):
+            continue
+        alpha_count = sum(1 for ch in s if ch.isalpha())
+        if alpha_count >= 3:
+            return s
+        if best is None:
+            best = s
+    return best or ""
+
+
+def scan_all_labeled_cells(filepath: str) -> List[Dict]:
+    """
+    Scan workbook and return ALL labeled cells (formulas + numeric values).
+    """
+    wb = openpyxl.load_workbook(filepath, data_only=False)
+    cells: List[Dict] = []
+
+    for ws in wb.worksheets:
+        max_row = ws.max_row or 0
+        max_col = ws.max_column or 0
+        if max_row > 5000 or max_col > 100:
+            max_row = min(max_row, 5000)
+            max_col = min(max_col, 100)
+
+        col_roles = _detect_column_roles(ws)
+
+        for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
+            label = _extract_row_label(row)
+
+            for c in row:
+                v = c.value
+                if v is None:
+                    continue
+                role = col_roles.get(c.column, "unknown")
+                if role == "skip":
+                    continue
+                is_formula = isinstance(v, str) and v.startswith("=")
+                is_numeric = isinstance(v, (int, float)) and not isinstance(v, bool)
+                if not (is_formula or is_numeric):
+                    continue
+
+                cells.append({
+                    "sheet": ws.title,
+                    "row": c.row,
+                    "col": c.column,
+                    "coord": c.coordinate,
+                    "value": v if is_numeric else None,
+                    "formula": v if is_formula else None,
+                    "label": label or "",
+                    "is_formula": is_formula,
+                    "col_role": role,
+                })
+    wb.close()
+    return cells
+
+
 def update_cells(filepath: str, updates: List[Dict]) -> None:
-    """Open workbook and update ONLY the specified cells with new values."""
+    """Open workbook and update ONLY the specified cells with new values.
+    By default formulas are preserved. If update has 'force_overwrite_formula': True,
+    the formula is replaced with the new value (used by explicit mapping rules).
+    """
     wb = openpyxl.load_workbook(filepath, data_only=False, keep_vba=False)
     for u in updates:
         ws = wb[u["sheet"]]
         cell = ws[u["coord"]]
-        # Safety: never overwrite formula cells
+        # Safety: never overwrite formula cells unless explicitly forced by a rule
         if isinstance(cell.value, str) and cell.value.startswith("="):
-            continue
+            if not u.get("force_overwrite_formula"):
+                continue
         cell.value = u["new_value"]
     wb.save(filepath)
     wb.close()

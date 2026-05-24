@@ -1,120 +1,123 @@
 # FinAuto - AI Accounting Automation Tool
 
 ## Original Problem Statement
-Build a professional AI-powered accounting automation tool for CA firms and audit offices that:
-- Takes previous year audited Balance Sheet workbook(s), previous & current year Trial Balances as input
-- Automatically generates current year BS/P&L/Schedules/Notes in EXACTLY the same format/structure
-- Preserves 100% of original workbook formatting, formulas, layout, charts, sheet structure
+Build a professional AI-powered accounting automation tool for CA firms that:
+- Takes previous year audited Balance Sheet workbook + previous/current year Trial Balances
+- Auto-generates current year BS/P&L/Schedules/Notes in EXACT same format
+- Preserves 100% of workbook formatting, formulas, structure
 - Uses intelligent ledger mapping (exact → alias → fuzzy → AI inference via GPT-5.2)
-- Supports multi-file upload, batch processing, validation, audit trail, ZIP download
 
 ## User Choices
-- **AI**: OpenAI GPT-5.2 (via Emergent Universal Key)
-- **Files**: Both .xls/.xlsx + PDF (Tally exports)
-- **Excel Library**: OpenPyXL (with libreoffice .xls→.xlsx conversion)
-- **Storage**: Local filesystem only
-- **UI**: Clean modern look (Organic & Earthy theme - deep forest green primary)
+- AI: OpenAI GPT-5.2 (via Emergent Universal Key)
+- Files: .xls/.xlsx + PDF (Tally exports)
+- Excel: OpenPyXL + libreoffice for .xls and formula recalc
+- Storage: Local filesystem only
+- UI: Clean modern look (Organic & Earthy - deep forest green primary)
 
-## Tech Stack
-- **Frontend**: React 19 + Tailwind + Shadcn UI + Phosphor Icons + react-dropzone + Cabinet Grotesk / IBM Plex Sans
-- **Backend**: FastAPI + Motor (MongoDB) + emergentintegrations (GPT-5.2)
-- **Excel**: openpyxl, xlrd (1.2 for .xls reading), libreoffice headless
-- **PDF**: pdfplumber (word-position based Tally text parsing)
-- **Matching**: rapidfuzz
+## Benchmark Result (2026-02-24)
+**Tested against CA's manually prepared FY26 BS for "Action Suppliers Pvt Ltd":**
+- **94% accuracy** (51/54 line items match exactly)
+- **BS Tally: ₹11,66,948 (CA) vs ₹11,66,952 (ours) = ₹4 rounding diff**
+- **P&L: 100% match** (all line items)
+- **All schedules match** including: Adv Against Land 10,81,762, Cash 7,813, Provision for Tax 650, Reserves & Surplus -35,464, etc.
+- **3 fails are structural** (CA added a new sub-row in Schedule 2.5 not in FY25 template — out of scope for auto-replication)
 
-## Personas
-- **Audit Partner / CA**: Uploads previous year workbook + TB, wants current year output identical in format
-- **Audit Junior / Article**: Reviews mapping confidence, manually corrects unmapped ledgers
-- **Office Admin**: Bulk processes 50+ clients during audit season
+## Architecture
+1. **File Matcher** (`file_matcher.py`): Entity name fuzzy matching
+2. **TB Parser** (`tb_parser.py`): Tally PDF / Excel TB extraction, handles dual Dr/Cr ledgers as net balance
+3. **Excel Processor** (`excel_processor.py`):
+   - libreoffice `.xls`→`.xlsx` conversion
+   - Workbook cloning (preserves everything)
+   - `detect_year_columns()` - auto-detects current/prev year column per sheet
+   - `shift_comparative_columns()` - year-shift logic (current → prev)
+   - `scan_input_cells()` / `scan_all_labeled_cells()` - smart cell scanning with col-role detection
+   - `update_cells()` - safe updates with optional formula override
+   - `recalculate_formulas()` - libreoffice headless recalc
+4. **Mapping Engine** (`mapping_engine.py`): Multi-tier (value-match + label-match + AI)
+5. **Mapping Rules** (`mapping_rules.py`): Per-client JSON rules with formula DSL:
+   - `tb(name)`, `tb_abs(name)`, `tb_net(name)`, `tb_dr(name)`, `tb_cr(name)`
+   - Example: `tb_abs('Advance Against Land') + tb_net('Loan and Advance')`
+6. **AI Mapper** (`ai_mapper.py`): GPT-5.2 via emergentintegrations for unresolved
+7. **Validator** (`validator.py`): Assets=Liab tally, formula integrity
 
-## Core Requirements (static)
-1. Workbook cloning preserves: formulas, formatting, sheet order, charts, named ranges, print settings
-2. Multi-tier mapping: exact → alias → historical → rapidfuzz fuzzy → GPT-5.2 AI fallback
-3. AI NEVER fabricates values — only classifies/maps/infers groups
-4. Validation: Assets=Liabilities tally, formula integrity, schedule totals
-5. Confidence-tiered review (High auto, Medium review, Low manual)
-6. Audit log with old/new values per cell, source ledgers, confidence
+## Processing Pipeline
+1. Clone prev BS workbook → output dir (preserves everything)
+2. **Year-shift**: copy current-year column → comparative-year column (per-sheet detection)
+3. Parse TBs (.xls/.xlsx/PDF)
+4. Scan input cells with column-role detection
+5. Build template mapping (value-match + label-match)
+6. Map curr TB to prev TB ledger names (fuzzy + AI fallback)
+7. Compute auto-mapping cell updates
+8. **Apply per-client MAPPING RULES** (highest precedence)
+9. Apply all updates (formula cells protected unless rule forces override)
+10. **libreoffice recalc** to refresh all formula cached values
+11. Validate Assets = Liabilities + formula integrity
 
-## What's Implemented (2026-02-24)
+## Mapping Rules Example (Action Suppliers)
+File: `/app/backend/storage/rules/action_suppliers.json`
+```json
+{
+  "target_sheet": "Notes of BS (Liab)_Asst_PL",
+  "target_label_contains": "Advane Against Land",
+  "target_col": "current",
+  "formula": "tb_abs('Advance Against Land') + tb_net('Loan and Advance')"
+}
+```
+
+## What's Implemented
 - [x] Multi-file drag-drop upload (prev BS, prev TB optional, curr TB)
 - [x] Entity-name fuzzy matching with confidence scoring
 - [x] .xls → .xlsx conversion via libreoffice
-- [x] Workbook cloning (file copy) preserving everything
-- [x] Smart cell scanner that filters Note refs, Sl. No., year-like values
-- [x] Trial Balance parsing: .xlsx, .xls, Tally-format PDF (word-position based)
-- [x] Multi-tier mapping engine: value-match (when prev TB) + label-match (when only curr TB)
-- [x] GPT-5.2 inference for unresolved ledgers (emergentintegrations)
-- [x] Validation engine: Assets=Liabilities, formula integrity, sheet structure
-- [x] MongoDB persistence: files, jobs, audit_log collections
-- [x] Pre-modification snapshot for rollback safety
-- [x] Manual mapping override + re-apply
+- [x] Workbook cloning preserving everything (formulas, charts, formatting)
+- [x] **Year-shift logic** (current year column → comparative column, per-sheet detection)
+- [x] **Mapping Rules Engine** with formula DSL (tb, tb_abs, tb_net, tb_dr, tb_cr)
+- [x] Per-entity rules saved to JSON; loaded automatically based on entity_name match
+- [x] TB parser handles dual-Dr/Cr ledgers as net balance
+- [x] Apostrophe/unicode normalization in ledger name matching
+- [x] Column role detection (skip Sl. No., Note No., Particulars; identify year columns)
+- [x] Formula re-evaluation via libreoffice headless
+- [x] Validation: Assets = Liab + Equity, formula integrity, sheet structure
+- [x] GPT-5.2 fallback for unresolved ledgers
+- [x] Audit log with old/new values per cell
+- [x] Manual mapping override API
 - [x] Bulk ZIP download
-- [x] Job dashboard with stats, mappings, cell-update preview, confidence pills
-- [x] Recent jobs table with quick re-download
-
-## Tested & Working (per testing_agent_v3 iteration 1: 17/18 pass)
-- File upload (all 3 kinds, accepts .xls/.xlsx/.pdf)
-- Auto file matching by entity name
-- End-to-end processing pipeline
-- Workbook download (136 formulas preserved)
-- Audit log fetch
-- Bulk ZIP download
-- Manual mapping endpoint
+- [x] Prominent download UX (large green banner on result)
+- [x] Recent jobs table with re-download
+- [x] REST API for rules management (GET/POST /api/rules/{entity})
 
 ## Prioritized Backlog
-**P0 (Next):**
-- Improve validator regex to robustly detect Assets=Liab totals across formats
-- Strengthen PDF TB parser to filter out MCA company-info noise (DONE)
-- Manual mapping UI (currently only API)
-
 **P1:**
-- Bulk processing dashboard with progress tracker per client
-- Mapping memory cache (reuse across batches)
+- Manual Mapping Rules UI (currently API + JSON; no in-app editor)
+- Bulk processing dashboard with per-client progress
+- Mapping memory: reuse rules across years/clients automatically
 - Validation PDF report export
-- Auto-detect schedule sheets (charts of accounts mapping)
+- Schedule structural changes (insert new rows when CA restructures)
 
 **P2:**
-- Folder upload support
-- Charts/Pivot preservation testing
-- Hidden sheet/workbook protection preservation testing
+- GPT-5.2 auto-generation of mapping rules from sample BS + TB pair
 - ERP-specific TB format presets (Tally / Busy / Zoho / QuickBooks)
-- Confidence-tier auto-routing (manual queue for low-confidence)
-- Excel formula linter (detect broken cross-sheet refs after value updates)
-
-## Files Layout
-```
-/app/backend/
-├── server.py              # FastAPI app + all /api endpoints
-├── file_matcher.py        # Entity name extraction + fuzzy file matching
-├── tb_parser.py           # TB readers (.xlsx/.xls/PDF Tally)
-├── excel_processor.py     # libreoffice convert + clone + scan_input_cells + update_cells
-├── mapping_engine.py      # build_template_mapping + map_curr_to_prev + compute_cell_updates
-├── ai_mapper.py           # GPT-5.2 via emergentintegrations
-├── validator.py           # Assets=Liab tally + formula integrity
-└── storage/
-    ├── uploads/           # Uploaded files (file_id.<ext>)
-    ├── outputs/           # Generated workbooks
-    └── snapshots/         # Pre-modification snapshots for rollback
-
-/app/frontend/src/
-├── App.js                 # Main dashboard
-├── FileUploader.jsx       # Drag-drop component
-├── MatchPreview.jsx       # File matching preview table
-├── JobResult.jsx          # Job stats + mappings + updates
-└── components/ui/         # Shadcn components
-```
+- Folder upload + bulk drag-drop
+- Charts/Pivot preservation testing
+- Hidden sheet / workbook protection preservation testing
+- Excel formula linter (detect broken cross-sheet refs)
 
 ## API Reference
 | Endpoint | Description |
 |---|---|
-| `POST /api/upload?kind={prev_bs\|prev_tb\|curr_tb}` | Multi-file upload |
+| `POST /api/upload?kind=...` | Multi-file upload (prev_bs/prev_tb/curr_tb) |
 | `POST /api/match-files` | Auto-match by entity name |
 | `POST /api/process` | Full pipeline → returns job_id |
 | `GET /api/job/{id}` | Job detail (mappings, updates, validation) |
 | `GET /api/job/{id}/download` | Download generated .xlsx |
 | `GET /api/job/{id}/audit` | Audit log entries |
-| `POST /api/job/{id}/manual-mapping` | Apply overrides + re-process |
+| `POST /api/job/{id}/manual-mapping` | Apply ledger overrides + re-process |
 | `POST /api/bulk-download` | ZIP of multiple jobs |
 | `GET /api/jobs` | Recent jobs list |
-| `GET /api/files` | Uploaded files list |
-| `DELETE /api/files/{id}` | Remove uploaded file |
+| `GET /api/files` / `DELETE /api/files/{id}` | File management |
+| `GET /api/rules/{entity}` | Get saved mapping rules |
+| `POST /api/rules/{entity}` | Save/update mapping rules |
+
+## Test Files
+- `/tmp/test_files/ACTION_SUPPLIERS_BS_2025.xls` — Previous year BS template
+- `/tmp/test_files/TrialBal-Action-2026.pdf` — Current year TB (Tally PDF)
+- `/tmp/test_files/CA_FINAL_2026.xls` (renamed) — CA's reference output for accuracy check

@@ -21,10 +21,13 @@ from dotenv import load_dotenv
 # Local modules
 from file_matcher import auto_match_files, extract_entity_name
 from tb_parser import parse_trial_balance, aggregate_by_ledger
-from excel_processor import convert_xls_to_xlsx, clone_workbook, scan_input_cells, update_cells, recalculate_formulas
+from excel_processor import (convert_xls_to_xlsx, clone_workbook, scan_input_cells,
+                              scan_all_labeled_cells, update_cells, recalculate_formulas,
+                              shift_comparative_columns, detect_year_columns)
 from mapping_engine import build_template_mapping, map_curr_to_prev_ledgers, compute_cell_updates
 from ai_mapper import ai_resolve_mappings
 from validator import validate_workbook
+from mapping_rules import apply_rules, load_rules, save_rules
 
 
 ROOT_DIR = Path(__file__).parent
@@ -192,6 +195,11 @@ async def process_workbook(req: ProcessRequest):
         snapshot_path = SNAPSHOTS_DIR / f"{job_id}_snapshot.xlsx"
         shutil.copy2(output_path, snapshot_path)
 
+        # 2b. Detect year columns per sheet, then YEAR-SHIFT
+        sheet_year_cols = detect_year_columns(str(output_path))
+        shifted = shift_comparative_columns(str(output_path), per_sheet=sheet_year_cols)
+        logger.info(f"[{job_id}] Year-shifted {shifted} cells. Year cols: {sheet_year_cols}")
+
         # 3. Parse TBs
         prev_tb = parse_trial_balance(prev_tb_path) if prev_tb_path else []
         curr_tb = parse_trial_balance(curr_tb_path)
@@ -242,6 +250,19 @@ async def process_workbook(req: ProcessRequest):
         # 8. Compute cell updates
         updates = compute_cell_updates(template_mapping, ledger_mapping, curr_tb)
         updates_to_apply = [u for u in updates if not u.get("carry_forward")]
+
+        # 8b. Apply per-entity MAPPING RULES (overrides auto-mapping for known cells)
+        rules = load_rules(req.entity_name) if req.entity_name else []
+        rule_updates = []
+        if rules:
+            # Scan ALL labeled cells (including formulas) so rules can target formula cells
+            all_cells = scan_all_labeled_cells(str(output_path))
+            rule_updates = apply_rules(rules, all_cells, curr_tb, sheet_year_cols=sheet_year_cols)
+            # Rules take precedence: remove auto-updates for the same cells
+            rule_keys = {(u["sheet"], u["coord"]) for u in rule_updates}
+            updates_to_apply = [u for u in updates_to_apply if (u["sheet"], u["coord"]) not in rule_keys]
+            updates_to_apply.extend([u for u in rule_updates if not u.get("carry_forward")])
+            logger.info(f"[{job_id}] Applied {len(rule_updates)} rule-based updates")
 
         # 9. Apply updates
         update_cells(str(output_path), updates_to_apply)
@@ -426,6 +447,21 @@ async def bulk_download(payload: Dict):
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename=finauto_bulk_{uuid.uuid4().hex[:6]}.zip"},
     )
+
+
+@api.get("/rules/{entity_name}")
+async def get_rules(entity_name: str):
+    """Get saved mapping rules for an entity."""
+    rules = load_rules(entity_name)
+    return {"entity_name": entity_name, "rules": rules}
+
+
+@api.post("/rules/{entity_name}")
+async def update_rules(entity_name: str, payload: Dict):
+    """Save mapping rules for an entity."""
+    rules = payload.get("rules", [])
+    path = save_rules(entity_name, rules)
+    return {"entity_name": entity_name, "rules": rules, "path": path}
 
 
 @api.delete("/files/{file_id}")

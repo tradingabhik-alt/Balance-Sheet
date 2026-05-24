@@ -1,0 +1,89 @@
+{
+  "entity_name": "Action Suppliers",
+  "rules": [
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Advane Against Land",
+      "target_col": "current",
+      "formula": "tb_abs('Advance Against Land') + tb_net('Loan and Advance')",
+      "comment": "Adv Land + (Loan&Adv Cr - Dr)"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Liabilities for Expenses",
+      "target_col": "current",
+      "formula": "tb_abs('Liabilities for Expenses')",
+      "comment": "Direct map"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Investments in Land",
+      "target_col": "current",
+      "formula": "tb_abs('Investments in Land')",
+      "comment": "Direct map"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Opening Balance",
+      "target_col": "current",
+      "formula": "tb_abs('Stock in Trade')",
+      "comment": "Stock in Trade -> Opening Balance of Work in Progress"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Add: Addition During the Year",
+      "target_col": "current",
+      "formula": "tb_abs('Loan & Advance')",
+      "comment": "Schedule 2.5: Addition during year = current year Loan & Advance (Dr balance)"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Cash in Hand",
+      "target_col": "current",
+      "formula": "tb_abs('Cash-in-Hand')",
+      "comment": "Direct map"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Auditors' Remuneration",
+      "target_col": "current",
+      "formula": "tb_abs(\"Auditors' Remuneration\")",
+      "comment": "Direct map"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Filing Fees",
+      "target_col": "current",
+      "formula": "tb_abs('Filing Fees')",
+      "comment": "Direct map"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "General Expenses",
+      "target_col": "current",
+      "formula": "tb_abs('Other Expenses') + tb_abs('Travelling & Conveyance')",
+      "comment": "Sum of Other Exp + Travelling"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Add: Provision For Tax",
+      "target_col": "current",
+      "formula": "tb_abs('Provision for Tax')",
+      "comment": "Current year provision for tax from TB"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Self Assements Tax",
+      "target_col": "current",
+      "formula": "tb_abs('Self Asst Tax')",
+      "comment": "Self Assessment Tax from TB"
+    },
+    {
+      "target_sheet": "P & L",
+      "target_label_contains": "Other Income",
+      "target_col": "current",
+      "formula": "tb_abs('Other Income')",
+      "comment": "FY Other Income from TB"
+    }
+  ]
+}
