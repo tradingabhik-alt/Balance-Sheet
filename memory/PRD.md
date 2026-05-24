@@ -14,14 +14,23 @@ Build a professional AI-powered accounting automation tool for CA firms that:
 - Storage: Local filesystem only
 - UI: Clean modern look (Organic & Earthy - deep forest green primary)
 
-## Benchmark Result (2026-02-24)
-**Tested against CA's manually prepared FY26 BS for "Action Suppliers Pvt Ltd":**
-- **100% BS Tally** — Assets ₹11,66,948 = Liabilities ₹11,66,948 (zero diff)
-- **P&L: 100% match** (all line items)
-- **All schedules match** including: Adv Against Land 10,81,762, Cash 7,813, Provision for Tax 650, Reserves & Surplus -35,464, etc.
-- **Dynamic row insertion working** — Loans & Advances (531,919.14) inserted into Schedule 2.5 with correct SUM extension
-- **Formula refs auto-bumped** on row insertion (same-sheet + cross-sheet)
-- **Dates auto-shifted** — "31st March, 2025" → "31st March, 2026", "31st March, 2024" → "31st March, 2025", AY/FY ranges 2025-2026 → 2026-2027
+## Benchmark Results
+
+**Action Suppliers Pvt Ltd (2026-02-24):**
+- 100% BS Tally — Assets ₹11,66,948 = Liabilities ₹11,66,948 (zero diff)
+- Loans & Advances row inserted in Schedule 2.5
+
+**Alankar Tie Up Pvt Ltd (2026-02-24):**
+- 100% BS Tally — Assets ₹11,73,422.14 = Liabilities ₹11,73,422.14 (zero diff)
+- Note 4 Advance Against Land = ₹10,81,762.14 (₹1,61,922 + ₹9,19,840.14 net Loans & Advances)
+- Note 6 row 66 Loans & Advances (Asset) = ₹5,31,919.14 (inserted, conditional on TB)
+- Rules file: `storage/rules/alankar_tie_up.json` (also saved under `alankar.json`, `alankar_tie_up_private_limited.json` for slug flexibility)
+
+**Engine-wide:**
+- Dynamic row insertion with formula/merge-cell handling
+- Inserted-row cells immune to auto-mapping overwrite (server.py guards `inserted_keys`)
+- Date auto-shift (2025→2026, 2024→2025, AY/FY ranges)
+- Workbook sanitization (removes broken external defined names; preserves cached formula values)
 
 ## Architecture
 1. **File Matcher** (`file_matcher.py`): Entity name fuzzy matching

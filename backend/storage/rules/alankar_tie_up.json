@@ -1,0 +1,97 @@
+{
+  "entity_name": "Alankar Tie Up",
+  "_comment": "Robust to label variations across TBs: 'Adnance' typo, 'Loan and Advance' vs 'Loans & Advances', etc. tb()/tb_abs()/tb_net() returns 0 for missing ledgers.",
+  "insert_rows": [
+    {
+      "sheet": "Notes of BS (Liab)_Asst_PL",
+      "after_label": "Addition during the year",
+      "new_label": "Loans & Advances",
+      "sl_no": 2,
+      "tb_ledger": "Loans & Advances (Asset)",
+      "use": "tb_abs",
+      "formula": "tb_abs('Loans & Advances (Asset)') + tb_abs('Loan & Advance (Asset)') + tb_abs('Loans and Advances (Asset)')",
+      "condition": "tb_abs('Loans & Advances (Asset)') + tb_abs('Loan & Advance (Asset)') + tb_abs('Loans and Advances (Asset)') > 0",
+      "comment": "Insert Loans & Advances row in Note 6 (Other Non Current Assets) after Work in Progress block — only if TB has the (Asset) variant"
+    }
+  ],
+  "rules": [
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Advance Against Land",
+      "target_col": "current",
+      "formula": "tb_abs('Advance Against Land') + tb_abs('Adnance Against Land') + tb_net('Loan and Advance') + tb_net('Loans & Advances')",
+      "comment": "Adv Land (abs) + net Loan/Advance (Cr - Dr). Handles label variations: 'Adnance' typo from Tally, 'Loan and Advance' vs 'Loans & Advances'."
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Liabilities for Expenses",
+      "target_col": "current",
+      "formula": "tb_abs('Liabilities for Expenses')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Investments in Land",
+      "target_col": "current",
+      "formula": "tb_abs('Investments in Land') + tb_abs('Invetments in Land')",
+      "comment": "Handles 'Invetments' typo in TB"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Opening Balance",
+      "target_col": "current",
+      "formula": "tb_abs('Stock in Trade')",
+      "comment": "Note 6 Work-in-Progress opening = Stock in Trade balance"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Addition during the year",
+      "target_col": "current",
+      "formula": "0",
+      "comment": "Addition kept at 0 — Loans & Advances is now its own inserted row"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Cash in Hand",
+      "target_col": "current",
+      "formula": "tb_abs('Cash-in-Hand') + tb_abs('Cash in Hand')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Auditors",
+      "target_col": "current",
+      "formula": "tb_abs(\"Auditors' Remuneration\") + tb_abs(\"Auditors\u2019 Remuneration\") + tb_abs('Auditors Remuneration')",
+      "comment": "Handles straight/curly apostrophe and missing-apostrophe variants"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Filing Fees",
+      "target_col": "current",
+      "formula": "tb_abs('Filing Fees')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "General Expense",
+      "target_col": "current",
+      "formula": "tb_abs('General Expense') + tb_abs('General Expenses') + tb_abs('Other Expenses') + tb_abs('Travelling & Conveyance') + tb_abs('Travelling&Conveyance')",
+      "comment": "General Expenses = sum of misc TB expenses incl typo variants"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Provision For Tax",
+      "target_col": "current",
+      "formula": "tb_abs('Provision for Tax')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Self Assements Tax",
+      "target_col": "current",
+      "formula": "tb_abs('Self Asst Tax') + tb_abs('Self Assessment Tax')"
+    },
+    {
+      "target_sheet": "P & L",
+      "target_label_contains": "Other Income",
+      "target_col": "current",
+      "formula": "tb_abs('Other Income')"
+    }
+  ]
+}

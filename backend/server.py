@@ -272,6 +272,12 @@ async def process_workbook(req: ProcessRequest):
         updates = compute_cell_updates(template_mapping, ledger_mapping, curr_tb)
         updates_to_apply = [u for u in updates if not u.get("carry_forward")]
 
+        # 8a. Inserted-row cells must never be overwritten by auto-mapping or rules —
+        # they hold the value we computed during structural row insertion.
+        inserted_keys = {(r["sheet"], r["coord"]) for r in inserted_rows}
+        if inserted_keys:
+            updates_to_apply = [u for u in updates_to_apply if (u["sheet"], u["coord"]) not in inserted_keys]
+
         # 8b. Apply per-entity MAPPING RULES (overrides auto-mapping for known cells)
         rules = load_rules(req.entity_name) if req.entity_name else []
         rule_updates = []
@@ -279,6 +285,8 @@ async def process_workbook(req: ProcessRequest):
             # Scan ALL labeled cells (including formulas) so rules can target formula cells
             all_cells = scan_all_labeled_cells(str(output_path))
             rule_updates = apply_rules(rules, all_cells, curr_tb, sheet_year_cols=sheet_year_cols)
+            # Drop any rule update that targets an inserted-row cell (insert wins)
+            rule_updates = [u for u in rule_updates if (u["sheet"], u["coord"]) not in inserted_keys]
             # Rules take precedence: remove auto-updates for the same cells
             rule_keys = {(u["sheet"], u["coord"]) for u in rule_updates}
             updates_to_apply = [u for u in updates_to_apply if (u["sheet"], u["coord"]) not in rule_keys]
