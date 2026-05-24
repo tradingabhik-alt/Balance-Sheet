@@ -17,19 +17,34 @@ function ConfidenceBadge({ confidence }) {
   );
 }
 
-export default function MatchPreview({ matches, files, onConfirm, onUpdate, processing }) {
+export default function MatchPreview({ matches, files, onConfirm, onConfirmAll, onUpdate, processing, processingAll }) {
   if (!matches || matches.length === 0) return null;
 
   const fileById = {};
   Object.values(files).flat().forEach((f) => (fileById[f.file_id] = f));
 
+  const readyCount = matches.filter((m) => m.prev_bs && m.curr_tb).length;
+
   return (
     <div className="bg-card border border-border rounded-md overflow-hidden" data-testid="match-preview">
-      <div className="px-6 py-4 border-b border-border bg-muted/30">
-        <h2 className="font-display text-lg font-medium tracking-tight">File Matching Preview</h2>
-        <p className="text-sm text-muted-foreground mt-1">
-          Auto-matched by entity name. Review and adjust if needed before processing.
-        </p>
+      <div className="px-6 py-4 border-b border-border bg-muted/30 flex items-start justify-between gap-4">
+        <div>
+          <h2 className="font-display text-lg font-medium tracking-tight">File Matching Preview</h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Auto-matched by entity name. Review and adjust if needed before processing.
+          </p>
+        </div>
+        {readyCount > 1 && (
+          <Button
+            onClick={onConfirmAll}
+            disabled={processing || processingAll}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
+            data-testid="process-all-btn"
+          >
+            {processingAll ? `Processing ${readyCount}...` : `Process All Matched (${readyCount})`}
+            <ArrowRight size={14} className="ml-1" />
+          </Button>
+        )}
       </div>
 
       <div className="divide-y divide-border">

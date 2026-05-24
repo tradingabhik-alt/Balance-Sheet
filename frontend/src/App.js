@@ -24,6 +24,8 @@ export default function App() {
   const [matches, setMatches] = useState([]);
   const [matching, setMatching] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [processingAll, setProcessingAll] = useState(false);
+  const [bulkResults, setBulkResults] = useState(null);
   const [activeJob, setActiveJob] = useState(null);
   const [recentJobs, setRecentJobs] = useState([]);
 
@@ -123,6 +125,46 @@ export default function App() {
       toast.error("Processing failed: " + (e.response?.data?.detail || e.message));
     } finally {
       setProcessing(false);
+    }
+  };
+
+  const handleProcessAll = async () => {
+    const readyMatches = matches.filter((m) => m.prev_bs && m.curr_tb);
+    if (readyMatches.length === 0) {
+      toast.warning("No fully-matched pairs to process");
+      return;
+    }
+    setProcessingAll(true);
+    setBulkResults(null);
+    setActiveJob(null);
+    toast.info(`Processing ${readyMatches.length} workbooks — please wait...`);
+    try {
+      const payload = {
+        pairs: readyMatches.map((m) => ({
+          prev_bs_id: m.prev_bs.file_id,
+          curr_tb_id: m.curr_tb.file_id,
+          prev_tb_id: m.prev_tb?.file_id || null,
+          entity_name: m.entity_name,
+        })),
+        use_ai: false,
+      };
+      const { data } = await axios.post(`${API}/process-bulk`, payload, { timeout: 600000 });
+      setBulkResults(data);
+      fetchRecentJobs();
+      const { tallied, failed, total } = data.summary;
+      if (failed === 0) {
+        toast.success(`All ${total} workbooks tallied successfully`);
+      } else {
+        toast.warning(`${tallied}/${total} tallied · ${failed} failed — see results below`);
+      }
+      setTimeout(() => {
+        const el = document.querySelector('[data-testid="bulk-result-section"]');
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 300);
+    } catch (e) {
+      toast.error("Bulk processing failed: " + (e.response?.data?.detail || e.message));
+    } finally {
+      setProcessingAll(false);
     }
   };
 
@@ -250,9 +292,87 @@ export default function App() {
             matches={matches}
             files={files}
             onConfirm={handleProcess}
+            onConfirmAll={handleProcessAll}
             processing={processing}
+            processingAll={processingAll}
           />
         </section>
+
+        {/* Bulk result section */}
+        {bulkResults && (
+          <section className="reveal" data-testid="bulk-result-section">
+            <h2 className="font-display text-2xl tracking-tight font-medium mb-4">Bulk Processing Results</h2>
+            <div className="bg-card border border-border rounded-md overflow-hidden">
+              <div className="px-6 py-4 border-b border-border bg-muted/30 flex items-center gap-6">
+                <div>
+                  <div className="text-2xl font-display font-semibold text-emerald-600 tabular">{bulkResults.summary.tallied}</div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-widest">Tallied</div>
+                </div>
+                <div>
+                  <div className="text-2xl font-display font-semibold text-rose-600 tabular">{bulkResults.summary.failed}</div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-widest">Failed</div>
+                </div>
+                <div>
+                  <div className="text-2xl font-display font-semibold tabular">{bulkResults.summary.total}</div>
+                  <div className="text-xs text-muted-foreground uppercase tracking-widest">Total</div>
+                </div>
+                <div className="ml-auto">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setBulkResults(null)}
+                    data-testid="bulk-close-btn"
+                  >Clear</Button>
+                </div>
+              </div>
+              <table className="w-full text-sm">
+                <thead className="border-b border-border bg-muted/30">
+                  <tr className="text-left">
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium">Entity</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium text-right">Assets</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium text-right">Liabilities</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium text-right">Diff</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium">Status</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bulkResults.results.map((r, idx) => {
+                    const a = r.validation?.assets_total;
+                    const l = r.validation?.liabilities_total;
+                    const diff = (a != null && l != null) ? a - l : null;
+                    return (
+                      <tr key={idx} className="border-b border-border last:border-0" data-testid={`bulk-row-${idx}`}>
+                        <td className="px-4 py-3 font-medium">{r.entity_name}</td>
+                        <td className="px-4 py-3 text-right tabular">{a != null ? a.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}</td>
+                        <td className="px-4 py-3 text-right tabular">{l != null ? l.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}</td>
+                        <td className={`px-4 py-3 text-right tabular ${diff != null && Math.abs(diff) > 2 ? "text-rose-600 font-medium" : "text-muted-foreground"}`}>
+                          {diff != null ? diff.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}
+                        </td>
+                        <td className="px-4 py-3">
+                          {r.tally_ok ? (
+                            <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200">Tallied</Badge>
+                          ) : r.error ? (
+                            <Badge variant="destructive">Error</Badge>
+                          ) : (
+                            <Badge className="bg-amber-100 text-amber-800 border-amber-200">Mismatch</Badge>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          {r.job_id && (
+                            <Button size="sm" variant="outline" onClick={() => handleDownload(r.job_id)} data-testid={`bulk-download-${idx}`}>
+                              Download
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         {/* Result section */}
         {activeJob && (

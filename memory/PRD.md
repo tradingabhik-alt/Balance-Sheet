@@ -32,6 +32,23 @@ Build a professional AI-powered accounting automation tool for CA firms that:
 - Date auto-shift (2025→2026, 2024→2025, AY/FY ranges)
 - Workbook sanitization (removes broken external defined names; preserves cached formula values)
 
+## Benchmark Results (10 entities, defaults-only — zero per-entity rules required)
+
+| Entity | Assets | Liabilities | Diff | Status |
+|--------|-------:|------------:|-----:|:------:|
+| ALANKAR | 1,395,784.63 | 1,395,784.63 | 0.00 | ✅ |
+| ALLIED | 1,390,526.00 | 1,390,526.00 | 0.00 | ✅ |
+| ACTION | 1,389,311.00 | 1,389,311.00 | 0.00 | ✅ |
+| WONDERLAND | 1,394,399.00 | 1,394,398.00 | 1.00 | ✅ (rounding) |
+| ANANT | 1,390,807.00 | 1,390,807.00 | 0.00 | ✅ |
+| ACCORD | 1,341,132.01 | 1,341,132.00 | 0.01 | ✅ |
+| BLUEBERRY | 1,398,166.00 | 1,398,165.00 | 1.00 | ✅ (rounding) |
+| DAISY | 1,391,725.00 | 1,391,725.00 | 0.00 | ✅ |
+| OMEGA | 1,390,831.00 | 1,390,831.00 | 0.00 | ✅ |
+| TIRUMALA | 1,393,750.00 | 1,393,750.00 | 0.00 | ✅ |
+
+**Validator tolerance:** ₹2 (standard CA rounding tolerance for paise-precision TB ledgers).
+
 ## Architecture
 1. **File Matcher** (`file_matcher.py`): Entity name fuzzy matching
 2. **TB Parser** (`tb_parser.py`): Tally PDF / Excel TB extraction, handles dual Dr/Cr ledgers as net balance

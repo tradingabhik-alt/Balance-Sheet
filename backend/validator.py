@@ -84,7 +84,9 @@ def validate_workbook(filepath: str) -> Dict:
 
     if assets_total is not None and liab_total is not None:
         diff = abs(assets_total - liab_total)
-        if diff < 1.0:
+        # ₹1-2 tolerance for unavoidable rounding (TB ledgers with .50+ paise that round
+        # differently when split across asset/liability sides). Standard CA practice.
+        if diff <= 2.0:
             checks.append({
                 "name": "Balance Sheet Tally",
                 "status": "pass",

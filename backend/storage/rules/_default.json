@@ -1,0 +1,126 @@
+{
+  "_comment": "Global defaults. Business logic for Loans & Advances split: Dr portion of dual ledger → Asset side, Cr portion → Liability side. Single-call rules avoid double-counting (substring keyword overlap).",
+  "insert_rows": [
+    {
+      "sheet": "Notes of BS (Liab)_Asst_PL",
+      "after_label": "addition during",
+      "new_label": "Loans & Advances",
+      "sl_no": 2,
+      "tb_ledger": "Loans & Advances",
+      "use": "tb_abs",
+      "formula": "tb_match_dr_only('loan', 'advance') + tb_match_dr_dual('loan', 'advance')",
+      "condition": "tb_match_dr_only('loan', 'advance') + tb_match_dr_dual('loan', 'advance') > 0",
+      "comment": "Loans & Advances (Asset row) = pure-Dr loan/advance ledger (the '(Asset)' variant or bare pure-Dr) + Dr portion of the dual Dr/Cr loan/advance ledger."
+    },
+    {
+      "sheet": "Notes of BS (Liab)_Asst_PL",
+      "after_label": "addition during",
+      "new_label": "Deposits",
+      "sl_no": 3,
+      "tb_ledger": "Deposits (Asset)",
+      "use": "tb_abs",
+      "formula": "tb_match_any('deposit')",
+      "condition": "tb_match_any('deposit') > 0",
+      "comment": "Inserts Deposits row in Other Non Current Assets schedule. Fires only if TB has a 'Deposit'-named ledger."
+    }
+  ],
+  "rules": [
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Advance Against Land",
+      "target_col": "current",
+      "formula": "tb_match_cr_only('advance', 'land') + tb_match_cr_only('advane', 'land') + tb_match_cr_only('adnance', 'land') + tb_match_cr_dual('loan', 'advance')",
+      "comment": "Advance Against Land (Other Current Liabilities) = Cr-only of Adv Against Land ledger (handles 'Advane'/'Adnance' typos) + Cr portion of dual Loans & Advances ledger."
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Advane Against Land",
+      "target_col": "current",
+      "formula": "tb_match_cr_only('advance', 'land') + tb_match_cr_only('advane', 'land') + tb_match_cr_only('adnance', 'land') + tb_match_cr_dual('loan', 'advance')",
+      "comment": "Same; template typo 'Advane Against Land'."
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Liabilities for Expenses",
+      "target_col": "current",
+      "formula": "tb_match_any('liabilit', 'expens')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Investments in Land",
+      "target_col": "current",
+      "formula": "tb_match_any('investment', 'land') + tb_match_any('invetment', 'land') + tb_match_any('invesrment', 'land')",
+      "comment": "Investments in/for Land — handles 'Invetments', 'Invesrments', 'Investments for Land' typos."
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Opening Balance",
+      "target_col": "current",
+      "formula": "tb_match_any('stock')",
+      "comment": "Work-in-Progress opening = Stock in Trade"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "addition during",
+      "target_col": "current",
+      "formula": "0",
+      "comment": "Addition stays 0 — Loans & Advances is its own inserted row"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Cash in Hand",
+      "target_col": "current",
+      "formula": "tb_match_any('cash')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Auditors",
+      "target_col": "current",
+      "formula": "tb_match_any('auditor')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Filing Fees",
+      "target_col": "current",
+      "formula": "tb_match_any('filing')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "General Expense",
+      "target_col": "current",
+      "formula": "tb_match_any('general expens') + tb_match_any('other expens') + tb_match_any('travel')",
+      "comment": "General Expenses bucket = sum of (general/other expense ledgers) + (travelling/conveyance ledgers). 'travel' catches 'Travelling & Conveyance' / 'Travelling&Conveyance'."
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Provision For Tax",
+      "target_col": "current",
+      "formula": "tb_match_any('provision', 'tax')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Self Assements Tax",
+      "target_col": "current",
+      "formula": "tb_match_any('self', 'tax')"
+    },
+    {
+      "target_sheet": "Notes of BS (Liab)_Asst_PL",
+      "target_label_contains": "Self Assessment Tax",
+      "target_col": "current",
+      "formula": "tb_match_any('self', 'tax')"
+    },
+    {
+      "target_sheet": "P & L",
+      "target_label_contains": "Other Income",
+      "target_col": "current",
+      "formula": "tb_match_any('other income') + tb_match_cr_only('profit', 'loss')",
+      "comment": "Other Income = standard income ledgers + Tally's 'Profit & Loss A/c' Cr balance (carried-forward profit captured as 'other income' for current year)."
+    },
+    {
+      "target_sheet": "P & L",
+      "target_label_contains": "Revenue from Operations",
+      "target_col": "current",
+      "formula": "tb_match_any('sales') + tb_match_any('revenue from operations')"
+    }
+  ]
+}

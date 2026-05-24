@@ -78,6 +78,18 @@ class ProcessRequest(BaseModel):
     use_ai: bool = True
 
 
+class BulkProcessRequest(BaseModel):
+    """
+    Process multiple BS+TB pairs in one go.
+    Either pass explicit pairs, OR pass file ID lists and we auto-match by entity name.
+    """
+    pairs: Optional[List[Dict[str, Optional[str]]]] = None  # [{"prev_bs_id": "...", "curr_tb_id": "...", "entity_name": "...", "prev_tb_id": "..."}]
+    prev_bs_ids: Optional[List[str]] = None
+    prev_tb_ids: Optional[List[str]] = None
+    curr_tb_ids: Optional[List[str]] = None
+    use_ai: bool = False
+
+
 # ----------------- Helpers -----------------
 
 def _save_file(upload: UploadFile, file_id: str) -> Path:
@@ -215,7 +227,8 @@ async def process_workbook(req: ProcessRequest):
         curr_tb_early = parse_trial_balance(curr_tb_path)
 
         # 2d. Apply ROW-INSERTION rules (structural changes from CA template)
-        insert_rules = load_insert_rules(req.entity_name) if req.entity_name else []
+        # Defaults apply to ALL entities; entity-specific overrides (if any) merge on top.
+        insert_rules = load_insert_rules(req.entity_name)
         inserted_rows = []
         if insert_rules:
             inserted_rows = apply_row_insertions(insert_rules, str(output_path), curr_tb_early, sheet_year_cols)
@@ -278,8 +291,8 @@ async def process_workbook(req: ProcessRequest):
         if inserted_keys:
             updates_to_apply = [u for u in updates_to_apply if (u["sheet"], u["coord"]) not in inserted_keys]
 
-        # 8b. Apply per-entity MAPPING RULES (overrides auto-mapping for known cells)
-        rules = load_rules(req.entity_name) if req.entity_name else []
+        # 8b. Apply per-entity MAPPING RULES (defaults + optional entity override)
+        rules = load_rules(req.entity_name)
         rule_updates = []
         if rules:
             # Scan ALL labeled cells (including formulas) so rules can target formula cells
@@ -377,6 +390,90 @@ async def list_jobs():
                               {"_id": 0, "ledger_mapping": 0,
                                "updates": 0, "template_mapping": 0}).sort("started_at", -1).limit(50).to_list(50)
     return {"jobs": docs}
+
+
+@api.post("/process-bulk")
+async def process_bulk(req: BulkProcessRequest):
+    """
+    Process MANY BS+TB pairs in one shot.
+
+    Two ways to call:
+      1. Explicit pairs list: [{"prev_bs_id", "curr_tb_id", "entity_name", "prev_tb_id"?}, ...]
+      2. File ID lists → auto-match BS↔TB by entity-name fuzzy matching (uses /match-files logic)
+
+    Runs sequentially (LibreOffice subprocess is heavy, parallel = OOM).
+    Returns per-pair status so the UI can show progress + tally / download per row.
+    """
+    # Resolve pairs
+    pairs: List[Dict] = []
+    if req.pairs:
+        pairs = [dict(p) for p in req.pairs]
+    elif req.prev_bs_ids and req.curr_tb_ids:
+        # Auto-match by entity name
+        bs_files = [d async for d in db.files.find({"file_id": {"$in": req.prev_bs_ids}}, {"_id": 0})]
+        prev_tb_files = [d async for d in db.files.find({"file_id": {"$in": req.prev_tb_ids or []}}, {"_id": 0})]
+        curr_tb_files = [d async for d in db.files.find({"file_id": {"$in": req.curr_tb_ids}}, {"_id": 0})]
+        matches = auto_match_files(bs_files, prev_tb_files, curr_tb_files)
+        for m in matches:
+            bs = m.get("prev_bs") or {}
+            curr_tb = m.get("curr_tb") or {}
+            prev_tb = m.get("prev_tb") or {}
+            if bs.get("file_id") and curr_tb.get("file_id"):
+                pairs.append({
+                    "prev_bs_id": bs["file_id"],
+                    "curr_tb_id": curr_tb["file_id"],
+                    "prev_tb_id": prev_tb.get("file_id"),
+                    "entity_name": m.get("entity_name"),
+                })
+    else:
+        raise HTTPException(400, "Provide either 'pairs' or ('prev_bs_ids' + 'curr_tb_ids')")
+
+    if not pairs:
+        return {"results": [], "count": 0, "summary": {"tallied": 0, "failed": 0, "total": 0}}
+
+    results = []
+    tallied = failed = 0
+    for idx, pair in enumerate(pairs):
+        entity = pair.get("entity_name") or f"client_{idx + 1}"
+        try:
+            single = ProcessRequest(
+                prev_bs_id=pair["prev_bs_id"],
+                curr_tb_id=pair["curr_tb_id"],
+                prev_tb_id=pair.get("prev_tb_id"),
+                entity_name=entity,
+                use_ai=req.use_ai,
+            )
+            result = await process_workbook(single)
+            tally_ok = bool(result.get("validation", {}).get("ok"))
+            if tally_ok:
+                tallied += 1
+            else:
+                failed += 1
+            results.append({
+                "index": idx,
+                "entity_name": entity,
+                "job_id": result.get("job_id"),
+                "status": result.get("status"),
+                "tally_ok": tally_ok,
+                "validation": result.get("validation"),
+                "output_filename": result.get("output_filename"),
+            })
+        except Exception as e:
+            failed += 1
+            logger.exception(f"Bulk pair {idx} ({entity}) failed")
+            results.append({
+                "index": idx,
+                "entity_name": entity,
+                "status": "failed",
+                "tally_ok": False,
+                "error": str(e),
+            })
+
+    return {
+        "results": results,
+        "count": len(results),
+        "summary": {"tallied": tallied, "failed": failed, "total": len(results)},
+    }
 
 
 @api.get("/job/{job_id}")
