@@ -24,7 +24,7 @@ from tb_parser import parse_trial_balance, aggregate_by_ledger
 from excel_processor import (convert_xls_to_xlsx, clone_workbook, scan_input_cells,
                               scan_all_labeled_cells, update_cells, recalculate_formulas,
                               shift_comparative_columns, detect_year_columns,
-                              update_dates_in_workbook)
+                              update_dates_in_workbook, sanitize_workbook)
 from mapping_engine import build_template_mapping, map_curr_to_prev_ledgers, compute_cell_updates
 from ai_mapper import ai_resolve_mappings
 from validator import validate_workbook
@@ -195,6 +195,11 @@ async def process_workbook(req: ProcessRequest):
         # Snapshot for potential rollback
         snapshot_path = SNAPSHOTS_DIR / f"{job_id}_snapshot.xlsx"
         shutil.copy2(output_path, snapshot_path)
+
+        # 2a. Strip broken defined names (vestigial external-workbook refs that
+        # cause Excel to display "We found a problem with some content..." on open)
+        sanitize_stats = sanitize_workbook(str(output_path))
+        logger.info(f"[{job_id}] Sanitized: removed {sanitize_stats['removed_defined_names']} broken defined names")
 
         # 2b. Detect year columns per sheet, then YEAR-SHIFT
         sheet_year_cols = detect_year_columns(str(output_path))

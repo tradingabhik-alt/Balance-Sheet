@@ -70,6 +70,95 @@ def clone_workbook(src: str, dst: str) -> str:
     return dst
 
 
+def sanitize_workbook(filepath: str) -> Dict[str, int]:
+    """
+    Strip vestigial / broken defined names that Excel flags as corruption.
+
+    Old .xls templates (especially Tally-exported / ASAP-Utilities-touched ones)
+    carry hundreds of orphan defined names that point to external workbooks like
+    '[3]'!$a$1 or evaluate to NA() / #REF!. Excel then refuses to open the file
+    cleanly ("We found a problem...").
+
+    Implementation note: we modify the xlsx zip directly (not via openpyxl) because
+    re-saving with openpyxl wipes ALL cached formula values, which then breaks
+    downstream year-shift logic that relies on those cached results.
+
+    Returns: {"removed_defined_names": <int>}
+    """
+    import zipfile
+    import re as _re
+    from xml.etree import ElementTree as ET
+
+    # Parse zip entries
+    with zipfile.ZipFile(filepath, "r") as z:
+        entries = {name: z.read(name) for name in z.namelist()}
+
+    wb_xml_path = "xl/workbook.xml"
+    if wb_xml_path not in entries:
+        return {"removed_defined_names": 0}
+
+    raw = entries[wb_xml_path].decode("utf-8", errors="ignore")
+
+    # Resolve real sheet names so we can detect refs to non-existent sheets
+    real_sheets = set(_re.findall(r'<sheet[^>]*name="([^"]+)"', raw))
+
+    def _is_broken(value: str) -> bool:
+        if not value:
+            return True
+        # XML-decode common entities
+        v = value.replace("&apos;", "'").replace("&amp;", "&").replace("&quot;", '"')
+        if "#REF!" in v:
+            return True
+        if "NA()" in v.upper():
+            return True
+        if "#NAME?" in v:
+            return True
+        # External workbook reference like '[3]'!... or [3]Sheet!...
+        if _re.search(r"\[\d+\]", v):
+            return True
+        # Sheet-qualified ref to a sheet that doesn't exist in this workbook
+        for m in _re.finditer(r"'((?:[^']|'')+)'!", v):
+            sheet_name = m.group(1).replace("''", "'")
+            if sheet_name not in real_sheets:
+                return True
+        for m in _re.finditer(r"(?<![A-Za-z0-9_'!])([A-Za-z_][A-Za-z0-9_]*)!", v):
+            if m.group(1) not in real_sheets:
+                return True
+        return False
+
+    # Match <definedName ... > VALUE </definedName>
+    dn_pat = _re.compile(r"<definedName\b([^>]*)>([^<]*)</definedName>", _re.DOTALL)
+
+    removed = 0
+
+    def _maybe_drop(m):
+        nonlocal removed
+        attrs, value = m.group(1), m.group(2)
+        if _is_broken(value):
+            removed += 1
+            return ""
+        return m.group(0)
+
+    new_raw = dn_pat.sub(_maybe_drop, raw)
+
+    # If the entire <definedNames>...</definedNames> block is now empty, remove it
+    new_raw = _re.sub(r"<definedNames>\s*</definedNames>", "", new_raw)
+
+    if removed == 0:
+        return {"removed_defined_names": 0}
+
+    entries[wb_xml_path] = new_raw.encode("utf-8")
+
+    # Re-write the zip with the modified workbook.xml
+    tmp_path = filepath + ".tmp"
+    with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    os.replace(tmp_path, filepath)
+
+    return {"removed_defined_names": removed}
+
+
 def _norm_header(s) -> str:
     if not isinstance(s, str):
         return ""

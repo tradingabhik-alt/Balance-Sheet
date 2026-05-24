@@ -70,6 +70,7 @@ File: `/app/backend/storage/rules/action_suppliers.json`
 - [x] Entity-name fuzzy matching with confidence scoring
 - [x] .xls → .xlsx conversion via libreoffice
 - [x] Workbook cloning preserving everything (formulas, charts, formatting)
+- [x] **Workbook sanitization** (`sanitize_workbook`): strips vestigial defined names referencing non-existent external workbooks (`'[3]'!$a$1`, `NA()`, `#REF!`) — these triggered Excel's "We found a problem with some content..." dialog. Modifies xlsx zip XML directly so cached formula values are preserved.
 - [x] **Year-shift logic** (current year column → comparative column, per-sheet detection)
 - [x] **Date string shifting** (`update_dates_in_workbook`): detects current FY year by frequency (not max, so AY ranges don't skew it) and shifts "31st March, 2025" → "31st March, 2026", "2024-2025" → "2025-2026", "31.03.2025" → "31.03.2026" etc. across all sheets.
 - [x] **Dynamic row insertion** with full formula adjustment:
