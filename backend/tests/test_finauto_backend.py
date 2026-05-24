@@ -196,7 +196,7 @@ def test_process_invalid_file_id(session, uploaded_ids):
         "use_ai": False,
     }
     r = session.post(f"{API}/process", json=payload, timeout=60)
-    assert r.status_code == 500  # raises HTTPException 500 currently
+    assert r.status_code in (404, 500)  # file-not-found returns 404; other errors 500
 
 
 # ----------------- jobs listing & details -----------------

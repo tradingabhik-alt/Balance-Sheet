@@ -204,6 +204,74 @@ def apply_rules(
     return updates
 
 
+def apply_row_insertions(
+    insert_rules: List[Dict],
+    filepath: str,
+    curr_tb: List[Dict],
+    sheet_year_cols: Dict[str, Dict[str, str]],
+) -> List[Dict]:
+    """
+    Apply row-insertion rules. Each rule inserts a new row in a sheet with computed value.
+    Returns list of inserted-row descriptions.
+    """
+    from excel_processor import insert_row_in_sheet
+    inserted = []
+
+    for rule in insert_rules:
+        sheet = rule.get("sheet")
+        if not sheet:
+            continue
+        sheet_cols = sheet_year_cols.get(sheet, {})
+        cur_letter = sheet_cols.get("current") or "E"
+        prev_letter = sheet_cols.get("prev") or "F"
+
+        # Evaluate condition (if any). Default condition: tb_abs(<ledger>) > 0
+        condition = rule.get("condition")
+        try:
+            if condition:
+                ok = _eval_formula(condition, curr_tb) != 0
+            else:
+                ok = True
+        except Exception:
+            ok = False
+        if not ok:
+            continue
+
+        # Compute value to insert
+        use = rule.get("use", "tb_abs")
+        ledger = rule.get("tb_ledger")
+        formula = rule.get("formula") or f"{use}('{ledger}')"
+        try:
+            value = _eval_formula(formula, curr_tb)
+        except Exception:
+            continue
+
+        if abs(value) < 0.01:
+            continue
+
+        coord = insert_row_in_sheet(
+            filepath,
+            sheet=sheet,
+            after_label=rule["after_label"],
+            new_label=rule["new_label"],
+            current_col_letter=cur_letter,
+            current_value=round(value, 2),
+            sl_no=rule.get("sl_no"),
+            prev_col_letter=prev_letter,
+        )
+
+        if coord:
+            inserted.append({
+                "sheet": sheet,
+                "coord": coord,
+                "label": rule["new_label"],
+                "value": round(value, 2),
+                "formula": formula,
+            })
+
+    return inserted
+
+
 # ----- Persistence -----
 
 RULES_DIR = Path("/app/backend/storage/rules")
@@ -230,3 +298,13 @@ def load_rules(entity_name: str) -> List[Dict]:
         return []
     with open(path) as f:
         return json.load(f).get("rules", [])
+
+
+def load_insert_rules(entity_name: str) -> List[Dict]:
+    """Load row-insertion rules for an entity."""
+    slug = _slugify(entity_name)
+    path = RULES_DIR / f"{slug}.json"
+    if not path.exists():
+        return []
+    with open(path) as f:
+        return json.load(f).get("insert_rows", [])

@@ -23,11 +23,12 @@ from file_matcher import auto_match_files, extract_entity_name
 from tb_parser import parse_trial_balance, aggregate_by_ledger
 from excel_processor import (convert_xls_to_xlsx, clone_workbook, scan_input_cells,
                               scan_all_labeled_cells, update_cells, recalculate_formulas,
-                              shift_comparative_columns, detect_year_columns)
+                              shift_comparative_columns, detect_year_columns,
+                              update_dates_in_workbook)
 from mapping_engine import build_template_mapping, map_curr_to_prev_ledgers, compute_cell_updates
 from ai_mapper import ai_resolve_mappings
 from validator import validate_workbook
-from mapping_rules import apply_rules, load_rules, save_rules
+from mapping_rules import apply_rules, apply_row_insertions, load_rules, load_insert_rules, save_rules
 
 
 ROOT_DIR = Path(__file__).parent
@@ -200,14 +201,29 @@ async def process_workbook(req: ProcessRequest):
         shifted = shift_comparative_columns(str(output_path), per_sheet=sheet_year_cols)
         logger.info(f"[{job_id}] Year-shifted {shifted} cells. Year cols: {sheet_year_cols}")
 
-        # 3. Parse TBs
-        prev_tb = parse_trial_balance(prev_tb_path) if prev_tb_path else []
-        curr_tb = parse_trial_balance(curr_tb_path)
+        # 2b-ii. Shift date strings forward by 1 year (31st March 2025 → 31st March 2026, etc.)
+        date_shift = update_dates_in_workbook(str(output_path))
+        logger.info(f"[{job_id}] Date-shifted {date_shift['shifted_cells']} cells (current_year={date_shift['current_year']})")
+
+        # 2c. Parse current TB early for row-insertion decisions
+        prev_tb_early = parse_trial_balance(prev_tb_path) if prev_tb_path else []
+        curr_tb_early = parse_trial_balance(curr_tb_path)
+
+        # 2d. Apply ROW-INSERTION rules (structural changes from CA template)
+        insert_rules = load_insert_rules(req.entity_name) if req.entity_name else []
+        inserted_rows = []
+        if insert_rules:
+            inserted_rows = apply_row_insertions(insert_rules, str(output_path), curr_tb_early, sheet_year_cols)
+            logger.info(f"[{job_id}] Inserted {len(inserted_rows)} new rows: {[r['label'] for r in inserted_rows]}")
+
+        # 3. Parse TBs (already done early for row-insertion)
+        prev_tb = prev_tb_early
+        curr_tb = curr_tb_early
         logger.info(f"[{job_id}] Parsed prev_tb={len(prev_tb)} curr_tb={len(curr_tb)}")
 
-        # 4. Scan input cells in BS
-        input_cells = scan_input_cells(str(output_path))
-        logger.info(f"[{job_id}] Found {len(input_cells)} numeric input cells")
+        # 4. Scan input cells in BS (CURRENT YEAR column only, to avoid overwriting shifted comparatives)
+        input_cells = scan_input_cells(str(output_path), sheet_year_cols=sheet_year_cols)
+        logger.info(f"[{job_id}] Found {len(input_cells)} numeric input cells (current year col only)")
 
         # 5. Build template mapping (BS cell → prev TB ledger, with curr TB label fallback)
         template_mapping = build_template_mapping(input_cells, prev_tb, curr_tb)

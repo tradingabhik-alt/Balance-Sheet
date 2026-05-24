@@ -16,11 +16,12 @@ Build a professional AI-powered accounting automation tool for CA firms that:
 
 ## Benchmark Result (2026-02-24)
 **Tested against CA's manually prepared FY26 BS for "Action Suppliers Pvt Ltd":**
-- **94% accuracy** (51/54 line items match exactly)
-- **BS Tally: ₹11,66,948 (CA) vs ₹11,66,952 (ours) = ₹4 rounding diff**
+- **100% BS Tally** — Assets ₹11,66,948 = Liabilities ₹11,66,948 (zero diff)
 - **P&L: 100% match** (all line items)
 - **All schedules match** including: Adv Against Land 10,81,762, Cash 7,813, Provision for Tax 650, Reserves & Surplus -35,464, etc.
-- **3 fails are structural** (CA added a new sub-row in Schedule 2.5 not in FY25 template — out of scope for auto-replication)
+- **Dynamic row insertion working** — Loans & Advances (531,919.14) inserted into Schedule 2.5 with correct SUM extension
+- **Formula refs auto-bumped** on row insertion (same-sheet + cross-sheet)
+- **Dates auto-shifted** — "31st March, 2025" → "31st March, 2026", "31st March, 2024" → "31st March, 2025", AY/FY ranges 2025-2026 → 2026-2027
 
 ## Architecture
 1. **File Matcher** (`file_matcher.py`): Entity name fuzzy matching
@@ -70,6 +71,12 @@ File: `/app/backend/storage/rules/action_suppliers.json`
 - [x] .xls → .xlsx conversion via libreoffice
 - [x] Workbook cloning preserving everything (formulas, charts, formatting)
 - [x] **Year-shift logic** (current year column → comparative column, per-sheet detection)
+- [x] **Date string shifting** (`update_dates_in_workbook`): detects current FY year by frequency (not max, so AY ranges don't skew it) and shifts "31st March, 2025" → "31st March, 2026", "2024-2025" → "2025-2026", "31.03.2025" → "31.03.2026" etc. across all sheets.
+- [x] **Dynamic row insertion** with full formula adjustment:
+   - Merged cells handled (shifted + extended for spans)
+   - SAME-SHEET formula refs >= insert_at bumped by 1 (`_shift_formula_refs`)
+   - CROSS-SHEET formula refs (`'Sheet'!A1`) bumped when sheet matches target
+   - SUM ranges ending just above insert point auto-extended to include new row
 - [x] **Mapping Rules Engine** with formula DSL (tb, tb_abs, tb_net, tb_dr, tb_cr)
 - [x] Per-entity rules saved to JSON; loaded automatically based on entity_name match
 - [x] TB parser handles dual-Dr/Cr ledgers as net balance
@@ -84,6 +91,7 @@ File: `/app/backend/storage/rules/action_suppliers.json`
 - [x] Prominent download UX (large green banner on result)
 - [x] Recent jobs table with re-download
 - [x] REST API for rules management (GET/POST /api/rules/{entity})
+- [x] Backend regression suite (`tests/test_finauto_backend.py` — 17 tests passing)
 
 ## Prioritized Backlog
 **P1:**

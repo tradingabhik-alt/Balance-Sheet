@@ -125,15 +125,10 @@ def _detect_column_roles(ws, max_scan_rows: int = 15) -> Dict[int, str]:
     return roles
 
 
-def scan_input_cells(filepath: str) -> List[Dict]:
+def scan_input_cells(filepath: str, sheet_year_cols: Optional[Dict[str, Dict[str, str]]] = None) -> List[Dict]:
     """
-    Scan a workbook and return all editable numeric cells.
-    Filters:
-      - Skip formulas (=...)
-      - Skip cells in 'skip' columns (Note No., Sl No., etc.)
-      - Skip year-like integers (1900..2099)
-      - Skip small floats that look like note references (e.g., 2.1, 2.2)
-      - Skip absolute zero values
+    Scan a workbook and return editable numeric cells.
+    If sheet_year_cols is provided, restricts scan to the CURRENT year column per sheet.
     """
     wb = openpyxl.load_workbook(filepath, data_only=False)
     cells: List[Dict] = []
@@ -147,39 +142,41 @@ def scan_input_cells(filepath: str) -> List[Dict]:
 
         col_roles = _detect_column_roles(ws)
 
+        # Restrict to current-year column when known
+        allowed_col = None
+        if sheet_year_cols:
+            sheet_cols = sheet_year_cols.get(ws.title, {})
+            cur_letter = sheet_cols.get("current")
+            if cur_letter:
+                allowed_col = openpyxl.utils.column_index_from_string(cur_letter)
+
         for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
-            # Leftmost text label as row label
             label = _extract_row_label(row)
 
             for c in row:
                 v = c.value
                 if v is None:
                     continue
-                # Skip formulas
                 if isinstance(v, str):
                     continue
                 if not isinstance(v, (int, float)):
                     continue
-                # Filter trivial
                 if abs(v) < 0.01:
                     continue
-                # Filter year-like
                 if 1900 <= v <= 2099 and float(v).is_integer():
                     continue
-                # Filter cells in skip columns
                 role = col_roles.get(c.column, "unknown")
                 if role == "skip":
                     continue
-                # Filter cells with label containing "note" if value < 10 and decimal
+                # Restrict to current year column when set
+                if allowed_col is not None and c.column != allowed_col:
+                    continue
                 if label and "note" in label.lower() and abs(v) < 10:
                     continue
-                # Filter small decimals like 2.1, 2.2, 2.5 (likely note refs) when value < 10 and one decimal
                 if abs(v) < 10 and float(v) != int(v):
-                    # Like 2.1, 2.5 etc.
                     decimals = abs(v) - int(abs(v))
                     if abs(decimals * 10 - round(decimals * 10)) < 0.001:
                         continue
-                # Filter small integers (-1, -2, etc.) likely roman numeral indicators
                 if abs(v) <= 5 and float(v).is_integer():
                     continue
 
@@ -302,6 +299,251 @@ def shift_comparative_columns(filepath: str, current_col: str = "E", prev_col: s
     wb.close()
     wb_data.close()
     return shifted
+
+
+def _shift_formula_refs(formula: str, insert_at: int, target_sheet: str, current_sheet: str) -> str:
+    """
+    Bump all cell references with row >= insert_at by +1.
+
+    - Unqualified refs (e.g. `E68`) are bumped only when the formula lives on `target_sheet`
+      (because in Excel, unqualified refs are implicitly same-sheet).
+    - Qualified refs (e.g. `'Sheet Name'!E68` or `Sheet!E68`) are bumped only when the sheet
+      qualifier equals `target_sheet`.
+    """
+    if not isinstance(formula, str) or not formula.startswith("="):
+        return formula
+
+    # Pattern: optional sheet qualifier + column letters (optional $) + row digits (optional $)
+    pat = re.compile(
+        r"(?:('(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!)?"  # optional sheet qualifier
+        r"(\$?[A-Z]{1,3})"                                  # column letters
+        r"(\$?)(\d+)"                                       # row absolute marker + digits
+        r"(?![A-Za-z0-9_])"                                 # not followed by alphanum
+    )
+
+    def repl(m):
+        sheet_qual, col, row_abs, row_str = m.groups()
+        row_num = int(row_str)
+        if sheet_qual is not None:
+            sheet_name = sheet_qual[1:-1].replace("''", "'") if sheet_qual.startswith("'") else sheet_qual
+            if sheet_name == target_sheet and row_num >= insert_at:
+                return f"{sheet_qual}!{col}{row_abs}{row_num + 1}"
+            return m.group(0)
+        # Unqualified ref → bump only if formula is on the target sheet
+        if current_sheet == target_sheet and row_num >= insert_at:
+            return f"{col}{row_abs}{row_num + 1}"
+        return m.group(0)
+
+    return pat.sub(repl, formula)
+
+
+def insert_row_in_sheet(filepath: str, sheet: str, after_label: str, new_label: str,
+                         current_col_letter: str, current_value: float,
+                         sl_no: Optional[int] = None,
+                         prev_col_letter: Optional[str] = None) -> Optional[str]:
+    """
+    Insert a new row after the row containing `after_label`. Properly handles:
+      - merged cells that lie below or span the insertion point
+      - same-sheet AND cross-sheet formula references (rows >= insert_at bumped by 1)
+      - SUM ranges immediately above the inserted row (extended to include new row)
+    """
+    wb = openpyxl.load_workbook(filepath, data_only=False, keep_vba=False)
+    if sheet not in wb.sheetnames:
+        wb.close()
+        return None
+    ws = wb[sheet]
+    needle = after_label.lower().strip()
+
+    target_row = None
+    for r in range(1, (ws.max_row or 0) + 1):
+        for c in range(1, min(6, (ws.max_column or 0) + 1)):
+            v = ws.cell(row=r, column=c).value
+            if isinstance(v, str) and needle in v.lower():
+                target_row = r
+                break
+        if target_row:
+            break
+
+    if not target_row:
+        wb.close()
+        return None
+
+    insert_at = target_row + 1
+
+    # --- Handle merged cells -------------------------------------------------
+    # openpyxl's insert_rows does NOT update merged_cells. We must:
+    #   • shift merges entirely below the insert point: min_row += 1, max_row += 1
+    #   • extend merges that span the insert point:    max_row += 1
+    shift_merges, span_merges = [], []
+    for mr in list(ws.merged_cells.ranges):
+        if mr.min_row >= insert_at:
+            shift_merges.append(mr)
+        elif mr.max_row >= insert_at:  # spans the insert point
+            span_merges.append(mr)
+
+    for mr in shift_merges + span_merges:
+        ws.unmerge_cells(str(mr))
+
+    ws.insert_rows(insert_at)
+
+    for mr in shift_merges:
+        new_mr = openpyxl.worksheet.cell_range.CellRange(
+            min_col=mr.min_col, min_row=mr.min_row + 1,
+            max_col=mr.max_col, max_row=mr.max_row + 1,
+        )
+        ws.merge_cells(str(new_mr))
+
+    for mr in span_merges:
+        new_mr = openpyxl.worksheet.cell_range.CellRange(
+            min_col=mr.min_col, min_row=mr.min_row,
+            max_col=mr.max_col, max_row=mr.max_row + 1,
+        )
+        ws.merge_cells(str(new_mr))
+
+    # --- Bump ALL formula references (same sheet AND cross-sheet) -----------
+    # Must run BEFORE writing new-row values so we don't have to special-case them.
+    for ws_iter in wb.worksheets:
+        for row in ws_iter.iter_rows():
+            for cell in row:
+                v = cell.value
+                if not (isinstance(v, str) and v.startswith("=")):
+                    continue
+                new_v = _shift_formula_refs(v, insert_at, target_sheet=sheet, current_sheet=ws_iter.title)
+                if new_v != v:
+                    cell.value = new_v
+
+    # --- Extend SUM ranges that end JUST above the inserted row -------------
+    # Pattern: SUM(E60:E62) where 62 == insert_at - 1 → SUM(E60:E63)
+    sum_pat = re.compile(r"SUM\((\$?[A-Z]+)(\$?)(\d+):(\$?[A-Z]+)(\$?)(\d+)\)", re.IGNORECASE)
+
+    def _extend_if_needed(m):
+        start_col, sa, start_row, end_col, sa2, end_row = m.groups()
+        s_row, e_row = int(start_row), int(end_row)
+        if e_row == insert_at - 1 and s_row < insert_at:
+            return f"SUM({start_col}{sa}{s_row}:{end_col}{sa2}{insert_at})"
+        return m.group(0)
+
+    for row in ws.iter_rows():
+        for cell in row:
+            v = cell.value
+            if isinstance(v, str) and v.startswith("=") and "SUM" in v.upper():
+                new_v = sum_pat.sub(_extend_if_needed, v)
+                if new_v != v:
+                    cell.value = new_v
+
+    # --- Write new-row values -----------------------------------------------
+    if sl_no is not None:
+        ws.cell(row=insert_at, column=1).value = sl_no
+    ws.cell(row=insert_at, column=2).value = new_label
+    current_col_idx = openpyxl.utils.column_index_from_string(current_col_letter)
+    ws.cell(row=insert_at, column=current_col_idx).value = current_value
+    if prev_col_letter:
+        prev_col_idx = openpyxl.utils.column_index_from_string(prev_col_letter)
+        ws.cell(row=insert_at, column=prev_col_idx).value = 0
+
+    wb.save(filepath)
+    wb.close()
+    return f"{current_col_letter}{insert_at}"
+
+
+# Keywords identifying cells that contain DATE strings (vs incorporation/act years)
+_DATE_KEYWORDS = (
+    "march", "year ended", "year ending", "as at", "as on",
+    "31.03", "31/03", "31-03", "for the period", "for the year",
+    "assessment year", "previous year", "31st",
+)
+
+
+def update_dates_in_workbook(filepath: str) -> Dict[str, int]:
+    """
+    Detects the workbook's CURRENT FY year from date-context cells (using year frequency,
+    not max, because Assessment Year ranges like '2025-2026' would skew a max-based pick),
+    then shifts CY → CY+1 and CY-1 → CY across the whole workbook.
+
+    Example:
+      CY detected = 2025 →  2025 → 2026 and 2024 → 2025 in date strings.
+
+    Returns: {"current_year": <int>, "shifted_cells": <int>}
+    """
+    wb = openpyxl.load_workbook(filepath, data_only=False, keep_vba=False)
+    year_pat = re.compile(r"\b(20\d{2})\b")
+
+    # Pass 1: count year occurrences in date-context cells. The MODE (most frequent)
+    # year is the workbook's current FY year — every header repeats it.
+    year_counts: Dict[int, int] = {}
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                v = c.value
+                if not isinstance(v, str):
+                    continue
+                lower = v.lower()
+                if not any(kw in lower for kw in _DATE_KEYWORDS):
+                    continue
+                for m in year_pat.finditer(v):
+                    y = int(m.group(1))
+                    if 2000 <= y <= 2099:
+                        year_counts[y] = year_counts.get(y, 0) + 1
+
+    if not year_counts:
+        wb.close()
+        return {"current_year": 0, "shifted_cells": 0}
+
+    # Pick the year with highest count; ties broken by larger year
+    current_year = max(year_counts.items(), key=lambda kv: (kv[1], kv[0]))[0]
+    shift_map = {current_year: current_year + 1, current_year - 1: current_year}
+
+    # FY/AY range pattern: '2024-2025' or '2025-26' — both halves get shifted by 1 if
+    # the FIRST year is the current year, the year before, or the year after (AY case).
+    fy_full_pat = re.compile(r"\b(20\d{2})-(20\d{2})\b")
+    fy_short_pat = re.compile(r"\b(20\d{2})-(\d{2})\b")
+
+    def bump(m):
+        y = int(m.group(1))
+        return str(shift_map[y]) if y in shift_map else m.group(0)
+
+    count = 0
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                v = c.value
+                if not isinstance(v, str):
+                    continue
+                lower = v.lower()
+                if not any(kw in lower for kw in _DATE_KEYWORDS):
+                    continue
+                # FY/AY ranges first → mask with placeholder so the standalone year
+                # pass doesn't double-shift them.
+                markers: List[str] = []
+
+                def _mask_full(m):
+                    a, b = int(m.group(1)), int(m.group(2))
+                    if a in (current_year - 1, current_year, current_year + 1):
+                        markers.append(f"{a + 1}-{b + 1}")
+                        return f"\x00R{len(markers) - 1}R\x00"
+                    return m.group(0)
+
+                def _mask_short(m):
+                    a, b = int(m.group(1)), int(m.group(2))
+                    if a in (current_year - 1, current_year, current_year + 1):
+                        markers.append(f"{a + 1}-{(b + 1) % 100:02d}")
+                        return f"\x00R{len(markers) - 1}R\x00"
+                    return m.group(0)
+
+                new_v = fy_full_pat.sub(_mask_full, v)
+                new_v = fy_short_pat.sub(_mask_short, new_v)
+                new_v = year_pat.sub(bump, new_v)
+                for i, val in enumerate(markers):
+                    new_v = new_v.replace(f"\x00R{i}R\x00", val)
+                if new_v != v:
+                    c.value = new_v
+                    count += 1
+
+    wb.save(filepath)
+    wb.close()
+    return {"current_year": current_year, "shifted_cells": count}
+
+
 
 
 def _extract_row_label(row) -> str:
