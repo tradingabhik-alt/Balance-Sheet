@@ -1,0 +1,41 @@
+{
+  "summary": "Backend pytest suite created and executed against external REACT_APP_BACKEND_URL. 17/18 tests passed, 1 skipped (manual mapping skipped due to no mapping with both prev_ledger+curr_ledger populated when prev_tb is PDF). Full happy path verified: upload → match-files → process → job detail → audit → download (136 formulas across 8 sheets preserved) → manual-mapping → bulk-download → file delete. Validation reports balance-sheet-tally as 'skip' (totals not auto-detected) which is a gap relative to the spec's Assets=Liabilities check.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/process", "issue": "On missing/invalid file_id returns HTTP 500 ('Processing failed: <id>'). FileNotFoundError should map to HTTP 404/400 for a clearer client contract."},
+      {"endpoint": "/api/process (validator)", "issue": "Balance Sheet Tally validation reports status='skip' with 'Could not locate total rows' — the headline Assets=Liabilities tally check from the spec is effectively non-functional for the provided template; only warning is emitted."},
+      {"endpoint": "tb_parser (prev_tb PDF)", "issue": "PDF Trial Balance parser surfaces non-ledger header text as ledgers e.g. 'Registration Number' (balance 125724), 'KOLKATA, West Bengal, India,' (balance -700017), 'Authorised Capital (Rs)' (balance 200000). This pollutes ledger_mapping when prev_tb is a PDF; happy-path still works because the system falls back to curr_tb label matching."},
+      {"endpoint": "/api/job/{job_id}/manual-mapping", "issue": "Could not be exercised end-to-end with provided test files because every ledger_mapping entry has curr_ledger=null (downstream effect of the prev_tb PDF parsing issue). Test was correctly skipped."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_finauto_backend.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Map FileNotFoundError in /api/process to 404 (or 400) instead of generic 500.",
+    "Strengthen validator.py so Assets=Liabilities tally check actually computes totals for this BS template (currently returns 'skip').",
+    "Improve tb_parser.py PDF heuristics to discard header/address lines (e.g. 'Registration Number', city/state/country lines, 'Authorised Capital (Rs)') so prev_tb ledger list is clean.",
+    "Consider deduping repeated 'failed' job rows by trimming or capping the failure-history list in /api/jobs.",
+    "Optional: support .xls upload for curr_tb (currently only PDF was exercised; mime/ext checks aren't enforced)."
+  ],
+  "critical_code_review_comments": [
+    "server.py: process_workbook is ~150 lines — fine for now but consider extracting the pipeline into a service module for unit testing.",
+    "server.py: list_files response excludes path (good), but FileMeta model is not used as response_model anywhere — Pydantic validation is bypassed for return payloads.",
+    "server.py: `_get_file_path` glob can silently match the wrong file if two ids collide on prefix; uses [12]-hex ids so risk is low but worth a strict equality match.",
+    "server.py: bulk-download streams via BytesIO buffered in memory — fine for current scale, will not scale to hundreds of large workbooks.",
+    "validator.py: 'Balance Sheet Tally' silently skipping means status='ok' even when the headline correctness check did not run. Surface this as a 'warning' top-level status instead of 'ok'.",
+    "tb_parser.py: PDF parsing treats free-form lines containing numbers as ledger rows — needs allow-list/deny-list or column-aware extraction.",
+    "Manual mapping endpoint accepts a raw Dict instead of a Pydantic model — no schema validation on `ledger_overrides` payload."
+  ],
+  "updated_files": ["/app/backend/tests/test_finauto_backend.py"],
+  "success_rate": {"backend": "94% (17/18 passed, 1 intentional skip)", "frontend": "not tested"},
+  "test_credentials": "N/A - no auth in this app",
+  "seed_data_creation": "Uploaded ACTION_SUPPLIERS_BS_2025.xls, TrialBal-Action-2026.pdf, Action-Suppliers-2025.pdf via /api/upload during the test session. Created one full processed job (entity 'ACTION SUPPLIERS') used by downstream tests.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run `pytest /app/backend/tests/test_finauto_backend.py -v` to re-run the regression suite. Test files live at /tmp/test_files/. Backend URL comes from REACT_APP_BACKEND_URL. The test_manual_mapping case will only execute when prev_tb supplies real (non-PDF-noise) ledgers — once tb_parser is tightened or a clean .xls prev_tb is provided, that test should run.",
+  "rca of the issue": "Validator skip: validate_workbook scans for rows labelled 'TOTAL ASSETS'/'TOTAL LIABILITIES' (or similar) and bails out when not found. This template uses 'Sources of Funds' / 'Application of Funds' wording (Indian schedule III sub-totals), so the regex misses them and the tally check is skipped. Fix: extend total-row regex to include 'Sources of Funds', 'Application of Funds', or detect the bold/SUM-formula rows directly. PDF parsing noise: tb_parser PDF path appears to greedily match any line containing a number, capturing headers like 'Registration Number 125724' (which is actually a CIN/registration number, not a balance). Fix: require currency formatting or strict 2-column alignment in the PDF row extractor."
+}

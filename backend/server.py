@@ -1,89 +1,456 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
+"""
+FastAPI server for AI Accounting Automation Tool.
+"""
 import os
+import uuid
+import zipfile
+import io
+import shutil
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
 from datetime import datetime, timezone
+from typing import List, Dict, Optional
+
+from fastapi import FastAPI, APIRouter, UploadFile, File, HTTPException, BackgroundTasks
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, Field, ConfigDict
+from dotenv import load_dotenv
+
+# Local modules
+from file_matcher import auto_match_files, extract_entity_name
+from tb_parser import parse_trial_balance, aggregate_by_ledger
+from excel_processor import convert_xls_to_xlsx, clone_workbook, scan_input_cells, update_cells
+from mapping_engine import build_template_mapping, map_curr_to_prev_ledgers, compute_cell_updates
+from ai_mapper import ai_resolve_mappings
+from validator import validate_workbook
 
 
 ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
+load_dotenv(ROOT_DIR / ".env")
 
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+STORAGE_DIR = Path(os.environ.get("STORAGE_DIR", "/app/backend/storage"))
+UPLOADS_DIR = STORAGE_DIR / "uploads"
+OUTPUTS_DIR = STORAGE_DIR / "outputs"
+SNAPSHOTS_DIR = STORAGE_DIR / "snapshots"
+for d in (UPLOADS_DIR, OUTPUTS_DIR, SNAPSHOTS_DIR):
+    d.mkdir(parents=True, exist_ok=True)
 
-# Create the main app without a prefix
-app = FastAPI()
+# MongoDB
+mongo_url = os.environ["MONGO_URL"]
+db_client = AsyncIOMotorClient(mongo_url)
+db = db_client[os.environ["DB_NAME"]]
 
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+app = FastAPI(title="FinAuto - AI Accounting Automation")
+api = APIRouter(prefix="/api")
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+logger = logging.getLogger("finauto")
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# ----------------- Models -----------------
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class FileMeta(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    file_id: str
+    filename: str
+    kind: str  # 'prev_bs' | 'prev_tb' | 'curr_tb'
+    size: int
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
+
+class MatchRequest(BaseModel):
+    prev_bs_ids: List[str]
+    prev_tb_ids: List[str]
+    curr_tb_ids: List[str]
+
+
+class ProcessRequest(BaseModel):
+    prev_bs_id: str
+    prev_tb_id: Optional[str] = None
+    curr_tb_id: str
+    entity_name: Optional[str] = None
+    use_ai: bool = True
+
+
+# ----------------- Helpers -----------------
+
+def _save_file(upload: UploadFile, file_id: str) -> Path:
+    ext = Path(upload.filename).suffix.lower()
+    dst = UPLOADS_DIR / f"{file_id}{ext}"
+    with open(dst, "wb") as f:
+        shutil.copyfileobj(upload.file, f)
+    return dst
+
+
+def _get_file_path(file_id: str) -> Path:
+    matches = list(UPLOADS_DIR.glob(f"{file_id}.*"))
+    if not matches:
+        raise FileNotFoundError(file_id)
+    return matches[0]
+
+
+# ----------------- Endpoints -----------------
+
+@api.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"app": "FinAuto", "version": "1.0", "status": "ok"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+@api.post("/upload")
+async def upload_files(
+    kind: str,
+    files: List[UploadFile] = File(...),
+):
+    """
+    Upload one or more files of given kind.
+    kind: prev_bs | prev_tb | curr_tb
+    """
+    if kind not in ("prev_bs", "prev_tb", "curr_tb"):
+        raise HTTPException(400, f"Invalid kind: {kind}")
 
-# Include the router in the main app
-app.include_router(api_router)
+    uploaded = []
+    for f in files:
+        file_id = uuid.uuid4().hex[:12]
+        path = _save_file(f, file_id)
+        size = path.stat().st_size
+        meta = {
+            "file_id": file_id,
+            "filename": f.filename,
+            "kind": kind,
+            "size": size,
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            "path": str(path),
+        }
+        await db.files.insert_one(meta)
+        uploaded.append({
+            "file_id": file_id,
+            "filename": f.filename,
+            "kind": kind,
+            "size": size,
+        })
+
+    return {"uploaded": uploaded}
+
+
+@api.post("/match-files")
+async def match_files(req: MatchRequest):
+    """Auto-match BS workbooks with prev/curr TBs by entity name."""
+    bs_files = [
+        {"file_id": d["file_id"], "filename": d["filename"]}
+        async for d in db.files.find({"file_id": {"$in": req.prev_bs_ids}}, {"_id": 0})
+    ]
+    prev_tb_files = [
+        {"file_id": d["file_id"], "filename": d["filename"]}
+        async for d in db.files.find({"file_id": {"$in": req.prev_tb_ids}}, {"_id": 0})
+    ]
+    curr_tb_files = [
+        {"file_id": d["file_id"], "filename": d["filename"]}
+        async for d in db.files.find({"file_id": {"$in": req.curr_tb_ids}}, {"_id": 0})
+    ]
+
+    matches = auto_match_files(bs_files, prev_tb_files, curr_tb_files)
+    return {"matches": matches}
+
+
+@api.post("/process")
+async def process_workbook(req: ProcessRequest):
+    """
+    Full processing pipeline for ONE client:
+    1. Clone prev BS workbook
+    2. Parse prev TB + curr TB
+    3. Build template mapping (cell → prev ledger)
+    4. Map curr TB ledgers to prev TB ledgers (with AI fallback)
+    5. Compute cell updates
+    6. Apply updates to cloned workbook
+    7. Validate
+    """
+    job_id = uuid.uuid4().hex[:12]
+    started = datetime.now(timezone.utc)
+
+    try:
+        prev_bs_path = str(_get_file_path(req.prev_bs_id))
+        prev_tb_path = str(_get_file_path(req.prev_tb_id)) if req.prev_tb_id else None
+        curr_tb_path = str(_get_file_path(req.curr_tb_id))
+
+        logger.info(f"[{job_id}] Processing: prev_bs={prev_bs_path}")
+
+        # 1. Convert .xls to .xlsx if needed (libreoffice)
+        prev_bs_xlsx = prev_bs_path
+        if prev_bs_path.lower().endswith(".xls"):
+            prev_bs_xlsx = convert_xls_to_xlsx(prev_bs_path, str(SNAPSHOTS_DIR))
+
+        # 2. Clone workbook
+        entity_label = (req.entity_name or "client").replace(" ", "_")[:30]
+        output_filename = f"{entity_label}_FinAuto_{job_id}.xlsx"
+        output_path = OUTPUTS_DIR / output_filename
+        clone_workbook(prev_bs_xlsx, str(output_path))
+
+        # Snapshot for potential rollback
+        snapshot_path = SNAPSHOTS_DIR / f"{job_id}_snapshot.xlsx"
+        shutil.copy2(output_path, snapshot_path)
+
+        # 3. Parse TBs
+        prev_tb = parse_trial_balance(prev_tb_path) if prev_tb_path else []
+        curr_tb = parse_trial_balance(curr_tb_path)
+        logger.info(f"[{job_id}] Parsed prev_tb={len(prev_tb)} curr_tb={len(curr_tb)}")
+
+        # 4. Scan input cells in BS
+        input_cells = scan_input_cells(str(output_path))
+        logger.info(f"[{job_id}] Found {len(input_cells)} numeric input cells")
+
+        # 5. Build template mapping (BS cell → prev TB ledger, with curr TB label fallback)
+        template_mapping = build_template_mapping(input_cells, prev_tb, curr_tb)
+        mapped_cells = sum(1 for t in template_mapping if t["mapped_ledgers"])
+
+        # 6. Map curr TB to prev TB ledgers
+        ledger_mapping = map_curr_to_prev_ledgers(prev_tb, curr_tb)
+
+        # 7. AI resolution for unmapped (optional)
+        ai_used = False
+        if req.use_ai:
+            unmapped = [m for m in ledger_mapping if m["needs_ai"] and m["prev_ledger"]]
+            if unmapped:
+                used_curr = {m["curr_ledger"] for m in ledger_mapping if m["curr_ledger"]}
+                available_curr = [c["ledger"] for c in curr_tb if c["ledger"] not in used_curr]
+                if available_curr:
+                    ai_results = await ai_resolve_mappings(
+                        [{"prev_ledger": m["prev_ledger"], "prev_balance": m["prev_balance"]}
+                         for m in unmapped[:50]],
+                        available_curr[:200],
+                    )
+                    ai_used = bool(ai_results)
+                    # Apply AI suggestions to ledger_mapping
+                    curr_by_name = {c["ledger"]: c for c in curr_tb}
+                    for ai in ai_results:
+                        prev_n = ai.get("prev_ledger")
+                        curr_n = ai.get("curr_ledger")
+                        if not curr_n or curr_n not in curr_by_name:
+                            continue
+                        for m in ledger_mapping:
+                            if m["prev_ledger"] == prev_n:
+                                m["curr_ledger"] = curr_n
+                                m["curr_balance"] = curr_by_name[curr_n]["balance"]
+                                m["similarity"] = float(ai.get("similarity", 60))
+                                m["confidence"] = "medium"
+                                m["match_type"] = "ai"
+                                m["ai_reasoning"] = ai.get("reasoning", "")
+                                break
+
+        # 8. Compute cell updates
+        updates = compute_cell_updates(template_mapping, ledger_mapping, curr_tb)
+        updates_to_apply = [u for u in updates if not u.get("carry_forward")]
+
+        # 9. Apply updates
+        update_cells(str(output_path), updates_to_apply)
+
+        # 10. Validate
+        validation = validate_workbook(str(output_path))
+
+        # 11. Store job
+        job_doc = {
+            "job_id": job_id,
+            "entity_name": req.entity_name,
+            "prev_bs_id": req.prev_bs_id,
+            "prev_tb_id": req.prev_tb_id,
+            "curr_tb_id": req.curr_tb_id,
+            "output_filename": output_filename,
+            "output_path": str(output_path),
+            "snapshot_path": str(snapshot_path),
+            "started_at": started.isoformat(),
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+            "stats": {
+                "input_cells": len(input_cells),
+                "mapped_cells": mapped_cells,
+                "unmapped_cells": len(input_cells) - mapped_cells,
+                "prev_ledgers": len(prev_tb),
+                "curr_ledgers": len(curr_tb),
+                "ai_used": ai_used,
+            },
+            "validation": validation,
+            "status": "ok" if validation["ok"] else "warning",
+        }
+
+        # Truncate heavy fields before storing
+        await db.jobs.insert_one({**job_doc,
+                                  "ledger_mapping": ledger_mapping,
+                                  "updates": updates,
+                                  "template_mapping": template_mapping})
+
+        # Audit log entries
+        audit_entries = []
+        for u in updates_to_apply:
+            audit_entries.append({
+                "job_id": job_id,
+                "sheet": u["sheet"],
+                "coord": u["coord"],
+                "label": u["label"],
+                "old_value": u["old_value"],
+                "new_value": u["new_value"],
+                "confidence": u["confidence"],
+                "source_ledgers": u["source_ledgers"],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+        if audit_entries:
+            await db.audit_log.insert_many(audit_entries)
+
+        return {
+            "job_id": job_id,
+            "status": job_doc["status"],
+            "stats": job_doc["stats"],
+            "validation": validation,
+            "output_filename": output_filename,
+            "preview_count": min(len(ledger_mapping), 100),
+        }
+
+    except Exception as e:
+        logger.exception(f"[{job_id}] Processing failed")
+        await db.jobs.insert_one({
+            "job_id": job_id,
+            "status": "failed",
+            "error": str(e),
+            "started_at": started.isoformat(),
+        })
+        raise HTTPException(500, f"Processing failed: {e}")
+
+
+@api.get("/jobs")
+async def list_jobs():
+    docs = await db.jobs.find({},
+                              {"_id": 0, "ledger_mapping": 0,
+                               "updates": 0, "template_mapping": 0}).sort("started_at", -1).limit(50).to_list(50)
+    return {"jobs": docs}
+
+
+@api.get("/job/{job_id}")
+async def get_job(job_id: str):
+    doc = await db.jobs.find_one({"job_id": job_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(404, "Job not found")
+    return doc
+
+
+@api.get("/job/{job_id}/audit")
+async def get_audit_log(job_id: str):
+    docs = await db.audit_log.find({"job_id": job_id}, {"_id": 0}).to_list(5000)
+    return {"entries": docs}
+
+
+@api.get("/job/{job_id}/download")
+async def download_output(job_id: str):
+    doc = await db.jobs.find_one({"job_id": job_id})
+    if not doc or "output_path" not in doc:
+        raise HTTPException(404, "Output not found")
+    path = doc["output_path"]
+    if not os.path.exists(path):
+        raise HTTPException(404, "Output file missing")
+    return FileResponse(
+        path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=doc["output_filename"],
+    )
+
+
+@api.post("/job/{job_id}/manual-mapping")
+async def update_manual_mapping(job_id: str, payload: Dict):
+    """
+    Update mappings manually and re-apply.
+    payload: { "ledger_overrides": [{"prev_ledger": "...", "curr_ledger": "...", "curr_balance": 123}, ...] }
+    """
+    doc = await db.jobs.find_one({"job_id": job_id})
+    if not doc:
+        raise HTTPException(404, "Job not found")
+
+    overrides = payload.get("ledger_overrides", [])
+    ledger_mapping = doc.get("ledger_mapping", [])
+
+    for ov in overrides:
+        for m in ledger_mapping:
+            if m.get("prev_ledger") == ov.get("prev_ledger"):
+                m["curr_ledger"] = ov.get("curr_ledger")
+                m["curr_balance"] = ov.get("curr_balance", 0)
+                m["confidence"] = "manual"
+                m["match_type"] = "manual"
+                break
+
+    # Restore from snapshot and re-apply
+    snapshot = doc.get("snapshot_path")
+    output_path = doc.get("output_path")
+    if snapshot and os.path.exists(snapshot):
+        shutil.copy2(snapshot, output_path)
+
+    template_mapping = doc.get("template_mapping", [])
+    updates = compute_cell_updates(template_mapping, ledger_mapping)
+    updates_to_apply = [u for u in updates if not u.get("carry_forward")]
+    update_cells(output_path, updates_to_apply)
+
+    validation = validate_workbook(output_path)
+
+    await db.jobs.update_one(
+        {"job_id": job_id},
+        {"$set": {
+            "ledger_mapping": ledger_mapping,
+            "updates": updates,
+            "validation": validation,
+            "status": "ok" if validation["ok"] else "warning",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }},
+    )
+    return {"job_id": job_id, "validation": validation}
+
+
+@api.post("/bulk-download")
+async def bulk_download(payload: Dict):
+    """Download multiple job outputs as a ZIP."""
+    job_ids = payload.get("job_ids", [])
+    if not job_ids:
+        raise HTTPException(400, "No job ids")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        async for doc in db.jobs.find({"job_id": {"$in": job_ids}}):
+            path = doc.get("output_path")
+            if path and os.path.exists(path):
+                zf.write(path, doc.get("output_filename", os.path.basename(path)))
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f"attachment; filename=finauto_bulk_{uuid.uuid4().hex[:6]}.zip"},
+    )
+
+
+@api.delete("/files/{file_id}")
+async def delete_file(file_id: str):
+    doc = await db.files.find_one({"file_id": file_id})
+    if not doc:
+        raise HTTPException(404, "Not found")
+    p = doc.get("path")
+    if p and os.path.exists(p):
+        os.remove(p)
+    await db.files.delete_one({"file_id": file_id})
+    return {"deleted": file_id}
+
+
+@api.get("/files")
+async def list_files():
+    docs = await db.files.find({}, {"_id": 0, "path": 0}).sort("uploaded_at", -1).to_list(200)
+    return {"files": docs}
+
+
+# Register router
+app.include_router(api)
 
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
+    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
-    client.close()
+    db_client.close()

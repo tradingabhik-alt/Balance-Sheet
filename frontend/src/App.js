@@ -1,54 +1,306 @@
-import { useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
 import axios from "axios";
+import { Toaster, toast } from "sonner";
+import { Brain, Lightning, ShieldCheck, FileXls, ArrowsLeftRight, ListMagnifyingGlass, Sparkle } from "@phosphor-icons/react";
+
+import FileUploader from "./FileUploader";
+import MatchPreview from "./MatchPreview";
+import JobResult from "./JobResult";
+import { Button } from "./components/ui/button";
+import { Badge } from "./components/ui/badge";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
 
-const Home = () => {
-  const helloWorldApi = async () => {
+const ACCEPT = {
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
+  "application/vnd.ms-excel": [".xls"],
+  "application/pdf": [".pdf"],
+};
+
+export default function App() {
+  const [files, setFiles] = useState({ prev_bs: [], prev_tb: [], curr_tb: [] });
+  const [matches, setMatches] = useState([]);
+  const [matching, setMatching] = useState(false);
+  const [processing, setProcessing] = useState(false);
+  const [activeJob, setActiveJob] = useState(null);
+  const [recentJobs, setRecentJobs] = useState([]);
+
+  // Initial load
+  useEffect(() => {
+    fetchRecentJobs();
+  }, []);
+
+  const fetchRecentJobs = async () => {
     try {
-      const response = await axios.get(`${API}/`);
-      console.log(response.data.message);
+      const { data } = await axios.get(`${API}/jobs`);
+      setRecentJobs(data.jobs || []);
     } catch (e) {
-      console.error(e, `errored out requesting / api`);
+      console.error(e);
     }
   };
 
-  useEffect(() => {
-    helloWorldApi();
+  const handleUpload = useCallback(async (kind, accepted) => {
+    const formData = new FormData();
+    accepted.forEach((f) => formData.append("files", f));
+    try {
+      const { data } = await axios.post(`${API}/upload?kind=${kind}`, formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      setFiles((prev) => ({ ...prev, [kind]: [...prev[kind], ...data.uploaded] }));
+      toast.success(`Uploaded ${data.uploaded.length} file(s)`);
+      setMatches([]); // reset matches when new files uploaded
+    } catch (e) {
+      toast.error("Upload failed: " + (e.response?.data?.detail || e.message));
+    }
   }, []);
 
-  return (
-    <div>
-      <header className="App-header">
-        <a
-          className="App-link"
-          href="https://emergent.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <img src="https://avatars.githubusercontent.com/in/1201222?s=120&u=2686cf91179bbafbc7a71bfbc43004cf9ae1acea&v=4" />
-        </a>
-        <p className="mt-5">Building something incredible ~!</p>
-      </header>
-    </div>
-  );
-};
+  const handleRemove = async (fileId) => {
+    try {
+      await axios.delete(`${API}/files/${fileId}`);
+      setFiles((prev) => ({
+        prev_bs: prev.prev_bs.filter((f) => f.file_id !== fileId),
+        prev_tb: prev.prev_tb.filter((f) => f.file_id !== fileId),
+        curr_tb: prev.curr_tb.filter((f) => f.file_id !== fileId),
+      }));
+      setMatches([]);
+    } catch (e) {
+      toast.error("Delete failed");
+    }
+  };
 
-function App() {
+  const handleAutoMatch = async () => {
+    if (files.prev_bs.length === 0 || files.curr_tb.length === 0) {
+      toast.error("Need at least one Previous BS and one Current TB");
+      return;
+    }
+    setMatching(true);
+    try {
+      const payload = {
+        prev_bs_ids: files.prev_bs.map((f) => f.file_id),
+        prev_tb_ids: files.prev_tb.map((f) => f.file_id),
+        curr_tb_ids: files.curr_tb.map((f) => f.file_id),
+      };
+      const { data } = await axios.post(`${API}/match-files`, payload);
+      setMatches(data.matches || []);
+      toast.success(`Found ${data.matches.length} client matches`);
+    } catch (e) {
+      toast.error("Matching failed: " + (e.response?.data?.detail || e.message));
+    } finally {
+      setMatching(false);
+    }
+  };
+
+  const handleProcess = async (match) => {
+    setProcessing(true);
+    setActiveJob(null);
+    toast.info("Processing workbook — this may take 30-60 seconds...");
+    try {
+      const payload = {
+        prev_bs_id: match.prev_bs.file_id,
+        prev_tb_id: match.prev_tb?.file_id || null,
+        curr_tb_id: match.curr_tb.file_id,
+        entity_name: match.entity_name,
+        use_ai: true,
+      };
+      const { data } = await axios.post(`${API}/process`, payload);
+      // Fetch full job details
+      const { data: job } = await axios.get(`${API}/job/${data.job_id}`);
+      setActiveJob(job);
+      fetchRecentJobs();
+      if (job.status === "ok") {
+        toast.success("Workbook generated successfully");
+      } else {
+        toast.warning("Workbook generated with warnings — please review");
+      }
+    } catch (e) {
+      toast.error("Processing failed: " + (e.response?.data?.detail || e.message));
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleDownload = (jobId) => {
+    window.open(`${API}/job/${jobId}/download`, "_blank");
+  };
+
+  const totalFiles = files.prev_bs.length + files.prev_tb.length + files.curr_tb.length;
+
   return (
-    <div className="App">
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Home />}>
-            <Route index element={<Home />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+    <div className="min-h-screen bg-background">
+      <Toaster position="bottom-right" richColors />
+
+      {/* Header */}
+      <header className="border-b border-border bg-card" data-testid="app-header">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 rounded-md bg-primary flex items-center justify-center">
+              <Sparkle size={20} weight="fill" className="text-primary-foreground" />
+            </div>
+            <div>
+              <h1 className="font-display text-xl tracking-tight font-medium">FinAuto</h1>
+              <p className="text-xs text-muted-foreground -mt-0.5">AI Accounting Automation for CA Firms</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
+            <Badge variant="outline" className="hidden md:inline-flex font-mono text-[10px] uppercase tracking-widest">
+              v1.0 · OpenAI GPT-5.2
+            </Badge>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+        {/* Hero / How it works */}
+        <section className="reveal" data-testid="hero-section">
+          <h2 className="font-display text-3xl sm:text-4xl tracking-tight font-medium mb-3">
+            Generate current year financials,<br />
+            <span className="text-primary">preserving every formula and format.</span>
+          </h2>
+          <p className="text-base text-muted-foreground max-w-2xl leading-relaxed">
+            Upload your previous year audited workbook and current year trial balance.
+            We clone the workbook, intelligently map ledgers, and update only the values — keeping formatting, formulas, and schedules intact.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6">
+            <FeatureCard icon={<FileXls />} title="Workbook Preserved" desc="Original formatting, formulas, charts, schedules retained" />
+            <FeatureCard icon={<Brain />} title="AI-Powered Mapping" desc="GPT-5.2 + fuzzy matching for ledger classification" />
+            <FeatureCard icon={<ShieldCheck />} title="Validated Output" desc="Assets = Liabilities tally checks before export" />
+          </div>
+        </section>
+
+        {/* Upload Section */}
+        <section className="reveal reveal-delay-1" data-testid="upload-section">
+          <div className="flex items-baseline justify-between mb-4">
+            <h2 className="font-display text-2xl tracking-tight font-medium">1. Upload Files</h2>
+            <span className="text-sm text-muted-foreground">{totalFiles} total file(s)</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <FileUploader
+              kind="prev_bs"
+              label="Previous Year Balance Sheet"
+              accept={ACCEPT}
+              files={files.prev_bs}
+              onUpload={handleUpload}
+              onRemove={handleRemove}
+            />
+            <FileUploader
+              kind="prev_tb"
+              label="Previous Year Trial Balance"
+              accept={ACCEPT}
+              files={files.prev_tb}
+              onUpload={handleUpload}
+              onRemove={handleRemove}
+            />
+            <FileUploader
+              kind="curr_tb"
+              label="Current Year Trial Balance"
+              accept={ACCEPT}
+              files={files.curr_tb}
+              onUpload={handleUpload}
+              onRemove={handleRemove}
+            />
+          </div>
+        </section>
+
+        {/* Match Section */}
+        <section className="reveal reveal-delay-2" data-testid="match-section">
+          <div className="flex items-baseline justify-between mb-4">
+            <h2 className="font-display text-2xl tracking-tight font-medium">2. Match & Process</h2>
+            <Button
+              onClick={handleAutoMatch}
+              disabled={matching || files.prev_bs.length === 0 || files.curr_tb.length === 0}
+              className="hover:bg-primary/90"
+              data-testid="auto-match-btn"
+            >
+              <ArrowsLeftRight size={16} className="mr-1.5" />
+              {matching ? "Matching..." : "Auto-Match Files"}
+            </Button>
+          </div>
+
+          {matches.length === 0 && (
+            <div className="bg-muted/30 border border-dashed border-border rounded-md p-10 text-center" data-testid="empty-match">
+              <ListMagnifyingGlass size={36} weight="duotone" className="mx-auto text-muted-foreground mb-3" />
+              <p className="text-sm text-muted-foreground">
+                {totalFiles === 0
+                  ? "Upload files above, then click Auto-Match to detect client groupings."
+                  : "Click Auto-Match to detect client groupings based on entity name."}
+              </p>
+            </div>
+          )}
+
+          <MatchPreview
+            matches={matches}
+            files={files}
+            onConfirm={handleProcess}
+            processing={processing}
+          />
+        </section>
+
+        {/* Result section */}
+        {activeJob && (
+          <section className="reveal" data-testid="result-section">
+            <h2 className="font-display text-2xl tracking-tight font-medium mb-4">3. Results</h2>
+            <JobResult job={activeJob} onDownload={handleDownload} onClose={() => setActiveJob(null)} />
+          </section>
+        )}
+
+        {/* Recent jobs */}
+        {recentJobs.length > 0 && (
+          <section className="reveal reveal-delay-3" data-testid="recent-jobs-section">
+            <h2 className="font-display text-2xl tracking-tight font-medium mb-4">Recent Jobs</h2>
+            <div className="bg-card border border-border rounded-md overflow-hidden">
+              <table className="w-full text-sm">
+                <thead className="border-b border-border bg-muted/30">
+                  <tr className="text-left">
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium">Entity</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium">Job ID</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium text-right">Cells</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium">Status</th>
+                    <th className="px-4 py-2 text-[10px] uppercase tracking-widest text-muted-foreground font-medium text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {recentJobs.slice(0, 10).map((j) => (
+                    <tr key={j.job_id} className="hover:bg-muted/40" data-testid={`recent-job-${j.job_id}`}>
+                      <td className="px-4 py-2 font-medium">{j.entity_name || "—"}</td>
+                      <td className="px-4 py-2 font-mono text-xs text-muted-foreground">{j.job_id}</td>
+                      <td className="px-4 py-2 text-right tabular">{j.stats?.mapped_cells || 0}/{j.stats?.input_cells || 0}</td>
+                      <td className="px-4 py-2">
+                        <Badge variant={j.status === "ok" ? "default" : "secondary"} className={j.status === "ok" ? "bg-emerald-600" : ""}>
+                          {j.status}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <Button size="sm" variant="outline" onClick={() => handleDownload(j.job_id)} data-testid={`download-recent-${j.job_id}`}>
+                          Download
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </main>
+
+      <footer className="border-t border-border mt-12 py-6 text-center text-xs text-muted-foreground">
+        FinAuto · Intelligent audit assistant · Format-preserving workbook generation
+      </footer>
     </div>
   );
 }
 
-export default App;
+function FeatureCard({ icon, title, desc }) {
+  return (
+    <div className="bg-card border border-border rounded-md p-4 transition-all duration-200 hover:-translate-y-[1px]">
+      <div className="flex items-center gap-2 mb-2">
+        {React.cloneElement(icon, { size: 20, weight: "duotone", className: "text-primary" })}
+        <h3 className="font-display font-medium tracking-tight">{title}</h3>
+      </div>
+      <p className="text-sm text-muted-foreground leading-relaxed">{desc}</p>
+    </div>
+  );
+}
