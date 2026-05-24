@@ -179,3 +179,26 @@ def update_cells(filepath: str, updates: List[Dict]) -> None:
         cell.value = u["new_value"]
     wb.save(filepath)
     wb.close()
+
+
+def recalculate_formulas(filepath: str) -> None:
+    """
+    Re-save the workbook via LibreOffice headless to force formula evaluation.
+    This populates cached values so data_only=True returns computed values.
+    Uses a temp directory because LibreOffice silently fails when input==output dir.
+    """
+    import tempfile
+    src = Path(filepath)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        cmd = [
+            "libreoffice", "--headless", "--calc",
+            "--convert-to", "xlsx",
+            "--outdir", tmp_dir, str(src)
+        ]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+            recalc_path = Path(tmp_dir) / src.name
+            if recalc_path.exists():
+                shutil.copy2(recalc_path, filepath)
+        except Exception:
+            pass  # Best-effort; validator handles None gracefully

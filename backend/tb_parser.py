@@ -12,6 +12,17 @@ import pdfplumber
 
 
 _NUM_RE = re.compile(r"^-?[\d,]+(?:\.\d+)?$")
+# Filter MCA/company-info noise lines and headers
+_NOISE_PHRASES = (
+    "registration number", "registered address", "company name", "roc name",
+    "date of", "company status", "authorised capital", "paid up capital",
+    "cin", "category of company", "listed in", "subcategory", "class of company",
+    "active compliance", "company information", "ministry of", "date :",
+    "page ", "particulars", "trial balance", "closing balance", "debit credit",
+    "grand total", "total ", "u51", "din-", "din ", "pan", "membership",
+    "place :", "dated :", "as per our", "for and on behalf",
+    "kolkata,", ", india", "west bengal",
+)
 
 
 def _is_number(val) -> bool:
@@ -134,15 +145,16 @@ def _read_pdf_tally_format(filepath: str) -> List[Dict]:
                 low = name.lower()
                 if not name:
                     continue
-                if any(k in low for k in ["page ", "trial balance", "closing balance",
-                                            "particulars", "debit credit",
-                                            "grand total"]):
-                    # Update group? Actually skip Grand Total
+                if any(p in low for p in _NOISE_PHRASES):
                     continue
                 # Detect header lines like "1-Apr-25 to 31-Mar-26"
                 if re.match(r"^[\d\-]+\s*(apr|may|jun|jul|aug|sep|oct|nov|dec|jan|feb|mar)", low):
                     continue
-                if low.startswith("page"):
+                # Skip lines that are mostly digits-as-text (e.g. account numbers, CIN)
+                if re.search(r"[a-z]{2,}\d{4,}", low):
+                    continue
+                # Need at least 3 alphabetic chars
+                if sum(1 for ch in name if ch.isalpha()) < 3:
                     continue
 
                 if not nums:

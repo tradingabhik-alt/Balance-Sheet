@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 # Local modules
 from file_matcher import auto_match_files, extract_entity_name
 from tb_parser import parse_trial_balance, aggregate_by_ledger
-from excel_processor import convert_xls_to_xlsx, clone_workbook, scan_input_cells, update_cells
+from excel_processor import convert_xls_to_xlsx, clone_workbook, scan_input_cells, update_cells, recalculate_formulas
 from mapping_engine import build_template_mapping, map_curr_to_prev_ledgers, compute_cell_updates
 from ai_mapper import ai_resolve_mappings
 from validator import validate_workbook
@@ -85,10 +85,11 @@ def _save_file(upload: UploadFile, file_id: str) -> Path:
 
 
 def _get_file_path(file_id: str) -> Path:
-    matches = list(UPLOADS_DIR.glob(f"{file_id}.*"))
-    if not matches:
-        raise FileNotFoundError(file_id)
-    return matches[0]
+    """Strict-match by stem (file_id without extension)."""
+    for p in UPLOADS_DIR.iterdir():
+        if p.stem == file_id:
+            return p
+    raise FileNotFoundError(file_id)
 
 
 # ----------------- Endpoints -----------------
@@ -245,6 +246,9 @@ async def process_workbook(req: ProcessRequest):
         # 9. Apply updates
         update_cells(str(output_path), updates_to_apply)
 
+        # 9b. Force formula re-evaluation so cached values are populated for validation/preview
+        recalculate_formulas(str(output_path))
+
         # 10. Validate
         validation = validate_workbook(str(output_path))
 
@@ -304,6 +308,9 @@ async def process_workbook(req: ProcessRequest):
             "preview_count": min(len(ledger_mapping), 100),
         }
 
+    except FileNotFoundError as e:
+        logger.warning(f"[{job_id}] File not found: {e}")
+        raise HTTPException(404, f"File not found: {e}")
     except Exception as e:
         logger.exception(f"[{job_id}] Processing failed")
         await db.jobs.insert_one({
@@ -384,6 +391,7 @@ async def update_manual_mapping(job_id: str, payload: Dict):
     updates = compute_cell_updates(template_mapping, ledger_mapping)
     updates_to_apply = [u for u in updates if not u.get("carry_forward")]
     update_cells(output_path, updates_to_apply)
+    recalculate_formulas(output_path)
 
     validation = validate_workbook(output_path)
 
