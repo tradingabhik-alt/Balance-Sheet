@@ -168,6 +168,31 @@ export default function App() {
     }
   };
 
+  const handleBulkDownload = async () => {
+    if (!bulkResults || !bulkResults.results) return;
+    const jobIds = bulkResults.results.filter((r) => r.job_id).map((r) => r.job_id);
+    if (jobIds.length === 0) {
+      toast.warning("No completed jobs to download");
+      return;
+    }
+    try {
+      toast.info(`Building ZIP of ${jobIds.length} workbooks...`);
+      const response = await axios.post(`${API}/bulk-download`, { job_ids: jobIds }, { responseType: "blob" });
+      const blob = new Blob([response.data], { type: "application/zip" });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `finauto_bulk_${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      toast.success(`Downloaded ${jobIds.length} workbooks as ZIP`);
+    } catch (e) {
+      toast.error("Bulk download failed: " + (e.response?.data?.detail || e.message));
+    }
+  };
+
   const handleDownload = (jobId) => {
     window.open(`${API}/job/${jobId}/download`, "_blank");
   };
@@ -316,7 +341,14 @@ export default function App() {
                   <div className="text-2xl font-display font-semibold tabular">{bulkResults.summary.total}</div>
                   <div className="text-xs text-muted-foreground uppercase tracking-widest">Total</div>
                 </div>
-                <div className="ml-auto">
+                <div className="ml-auto flex items-center gap-2">
+                  <Button
+                    onClick={handleBulkDownload}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                    data-testid="bulk-download-all-btn"
+                  >
+                    Download All as ZIP
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"

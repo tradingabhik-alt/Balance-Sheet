@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from dotenv import load_dotenv
 
 # Local modules
-from file_matcher import auto_match_files, extract_entity_name
+from file_matcher import auto_match_files, extract_entity_name, resolve_entity_name
 from tb_parser import parse_trial_balance, aggregate_by_ledger
 from excel_processor import (convert_xls_to_xlsx, clone_workbook, scan_input_cells,
                               scan_all_labeled_cells, update_cells, recalculate_formulas,
@@ -132,6 +132,11 @@ async def upload_files(
         file_id = uuid.uuid4().hex[:12]
         path = _save_file(f, file_id)
         size = path.stat().st_size
+        # Resolve entity name at upload time so filename-hash files still match correctly.
+        try:
+            entity_name = resolve_entity_name(f.filename, str(path))
+        except Exception:
+            entity_name = None
         meta = {
             "file_id": file_id,
             "filename": f.filename,
@@ -139,6 +144,7 @@ async def upload_files(
             "size": size,
             "uploaded_at": datetime.now(timezone.utc).isoformat(),
             "path": str(path),
+            "entity_name": entity_name,
         }
         await db.files.insert_one(meta)
         uploaded.append({
@@ -146,6 +152,7 @@ async def upload_files(
             "filename": f.filename,
             "kind": kind,
             "size": size,
+            "entity_name": entity_name,
         })
 
     return {"uploaded": uploaded}
@@ -155,15 +162,15 @@ async def upload_files(
 async def match_files(req: MatchRequest):
     """Auto-match BS workbooks with prev/curr TBs by entity name."""
     bs_files = [
-        {"file_id": d["file_id"], "filename": d["filename"]}
+        {"file_id": d["file_id"], "filename": d["filename"], "path": d.get("path"), "entity_name": d.get("entity_name")}
         async for d in db.files.find({"file_id": {"$in": req.prev_bs_ids}}, {"_id": 0})
     ]
     prev_tb_files = [
-        {"file_id": d["file_id"], "filename": d["filename"]}
+        {"file_id": d["file_id"], "filename": d["filename"], "path": d.get("path"), "entity_name": d.get("entity_name")}
         async for d in db.files.find({"file_id": {"$in": req.prev_tb_ids}}, {"_id": 0})
     ]
     curr_tb_files = [
-        {"file_id": d["file_id"], "filename": d["filename"]}
+        {"file_id": d["file_id"], "filename": d["filename"], "path": d.get("path"), "entity_name": d.get("entity_name")}
         async for d in db.files.find({"file_id": {"$in": req.curr_tb_ids}}, {"_id": 0})
     ]
 
