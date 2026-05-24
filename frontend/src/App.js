@@ -110,10 +110,15 @@ export default function App() {
       setActiveJob(job);
       fetchRecentJobs();
       if (job.status === "ok") {
-        toast.success("Workbook generated successfully");
+        toast.success("Workbook generated successfully — click Download below");
       } else {
-        toast.warning("Workbook generated with warnings — please review");
+        toast.warning("Workbook generated with warnings — please review and download");
       }
+      // Auto-scroll to result
+      setTimeout(() => {
+        const el = document.querySelector('[data-testid="result-section"]');
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 300);
     } catch (e) {
       toast.error("Processing failed: " + (e.response?.data?.detail || e.message));
     } finally {
@@ -206,17 +211,24 @@ export default function App() {
 
         {/* Match Section */}
         <section className="reveal reveal-delay-2" data-testid="match-section">
-          <div className="flex items-baseline justify-between mb-4">
+          <div className="flex items-baseline justify-between mb-4 flex-wrap gap-2">
             <h2 className="font-display text-2xl tracking-tight font-medium">2. Match & Process</h2>
-            <Button
-              onClick={handleAutoMatch}
-              disabled={matching || files.prev_bs.length === 0 || files.curr_tb.length === 0}
-              className="hover:bg-primary/90"
-              data-testid="auto-match-btn"
-            >
-              <ArrowsLeftRight size={16} className="mr-1.5" />
-              {matching ? "Matching..." : "Auto-Match Files"}
-            </Button>
+            <div className="flex items-center gap-3">
+              {(files.prev_bs.length === 0 || files.curr_tb.length === 0) && (
+                <span className="text-xs text-amber-700 bg-amber-50 border border-amber-200 px-2 py-1 rounded" data-testid="match-hint">
+                  Upload at least 1 Previous BS and 1 Current TB to enable
+                </span>
+              )}
+              <Button
+                onClick={handleAutoMatch}
+                disabled={matching || files.prev_bs.length === 0 || files.curr_tb.length === 0}
+                className="hover:bg-primary/90"
+                data-testid="auto-match-btn"
+              >
+                <ArrowsLeftRight size={16} className="mr-1.5" />
+                {matching ? "Matching..." : "Auto-Match Files"}
+              </Button>
+            </div>
           </div>
 
           {matches.length === 0 && (
@@ -225,7 +237,11 @@ export default function App() {
               <p className="text-sm text-muted-foreground">
                 {totalFiles === 0
                   ? "Upload files above, then click Auto-Match to detect client groupings."
-                  : "Click Auto-Match to detect client groupings based on entity name."}
+                  : files.prev_bs.length === 0
+                    ? "Upload a Previous Year Balance Sheet workbook to continue."
+                    : files.curr_tb.length === 0
+                      ? "Upload a Current Year Trial Balance to continue."
+                      : "Click Auto-Match to detect client groupings based on entity name."}
               </p>
             </div>
           )}

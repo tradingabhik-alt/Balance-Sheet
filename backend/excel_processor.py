@@ -27,15 +27,30 @@ FINANCIAL_HEADER_KEYWORDS = [
 ]
 
 
+def _libreoffice_available() -> bool:
+    """Check if libreoffice is on PATH."""
+    return shutil.which("libreoffice") is not None or shutil.which("soffice") is not None
+
+
+def _libreoffice_bin() -> str:
+    return shutil.which("libreoffice") or shutil.which("soffice") or "libreoffice"
+
+
 def convert_xls_to_xlsx(src: str, out_dir: str) -> str:
     """Convert .xls to .xlsx using libreoffice headless. Returns output path."""
     src_path = Path(src)
     if src_path.suffix.lower() == ".xlsx":
         return src
 
+    if not _libreoffice_available():
+        raise RuntimeError(
+            "LibreOffice is required to read .xls files but is not installed. "
+            "Please upload the workbook as .xlsx format instead, or contact the administrator."
+        )
+
     os.makedirs(out_dir, exist_ok=True)
     cmd = [
-        "libreoffice", "--headless", "--convert-to", "xlsx",
+        _libreoffice_bin(), "--headless", "--convert-to", "xlsx",
         "--outdir", out_dir, str(src_path)
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -186,17 +201,20 @@ def recalculate_formulas(filepath: str) -> None:
     Re-save the workbook via LibreOffice headless to force formula evaluation.
     This populates cached values so data_only=True returns computed values.
     Uses a temp directory because LibreOffice silently fails when input==output dir.
+    Best-effort: silently skipped if LibreOffice not available.
     """
+    if not _libreoffice_available():
+        return
     import tempfile
     src = Path(filepath)
     with tempfile.TemporaryDirectory() as tmp_dir:
         cmd = [
-            "libreoffice", "--headless", "--calc",
+            _libreoffice_bin(), "--headless", "--calc",
             "--convert-to", "xlsx",
             "--outdir", tmp_dir, str(src)
         ]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+            subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
             recalc_path = Path(tmp_dir) / src.name
             if recalc_path.exists():
                 shutil.copy2(recalc_path, filepath)

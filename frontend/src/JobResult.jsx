@@ -30,26 +30,45 @@ export default function JobResult({ job, onDownload, onClose }) {
   const stats = job.stats || {};
 
   return (
-    <div className="bg-card border border-border rounded-md overflow-hidden reveal" data-testid="job-result">
+    <div className="bg-card border-2 border-primary/30 rounded-md overflow-hidden reveal" data-testid="job-result">
+      {/* Prominent Download Banner */}
+      <div className="bg-primary text-primary-foreground px-6 py-5 flex items-center justify-between flex-wrap gap-3">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded bg-primary-foreground/10 flex items-center justify-center">
+            <Download size={22} weight="duotone" />
+          </div>
+          <div>
+            <h2 className="font-display text-xl font-medium tracking-tight">Your workbook is ready</h2>
+            <p className="text-sm opacity-90 mt-0.5">
+              {job.output_filename} · {stats.mapped_cells || 0} of {stats.input_cells || 0} cells mapped
+            </p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            size="lg"
+            onClick={() => onDownload(job.job_id)}
+            className="bg-primary-foreground text-primary hover:bg-primary-foreground/90 font-medium"
+            data-testid="download-btn"
+          >
+            <Download size={18} className="mr-2" /> Download Balance Sheet
+          </Button>
+        </div>
+      </div>
+
       <div className="px-6 py-4 border-b border-border bg-muted/30 flex items-center justify-between">
         <div>
           <div className="flex items-center gap-3">
-            <h2 className="font-display text-lg font-medium tracking-tight">Processing Complete</h2>
-            <Badge variant={job.status === "ok" ? "default" : "secondary"} className={job.status === "ok" ? "bg-emerald-600 hover:bg-emerald-700" : ""}>
+            <Badge variant={job.status === "ok" ? "default" : "secondary"} className={job.status === "ok" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-amber-600 hover:bg-amber-700 text-white"}>
               {job.status === "ok" ? <CheckCircle size={12} className="mr-1" /> : <WarningCircle size={12} className="mr-1" />}
-              {job.status === "ok" ? "Verified" : "Needs Review"}
+              {job.status === "ok" ? "Validation Passed" : "Needs Review"}
             </Badge>
+            <span className="text-sm text-muted-foreground font-mono">Job: {job.job_id}</span>
           </div>
-          <p className="text-sm text-muted-foreground mt-1 font-mono">Job ID: {job.job_id}</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={onClose} data-testid="close-result-btn">
-            Close
-          </Button>
-          <Button size="sm" onClick={() => onDownload(job.job_id)} className="hover:bg-primary/90" data-testid="download-btn">
-            <Download size={16} className="mr-1.5" /> Download Workbook
-          </Button>
-        </div>
+        <Button variant="outline" size="sm" onClick={onClose} data-testid="close-result-btn">
+          Close
+        </Button>
       </div>
 
       {/* Stats grid */}

@@ -85,11 +85,11 @@ def _save_file(upload: UploadFile, file_id: str) -> Path:
 
 
 def _get_file_path(file_id: str) -> Path:
-    """Strict-match by stem (file_id without extension)."""
+    """Strict-match by stem (file_id without extension). Raises HTTPException(404)."""
     for p in UPLOADS_DIR.iterdir():
         if p.stem == file_id:
             return p
-    raise FileNotFoundError(file_id)
+    raise HTTPException(404, f"File not found: {file_id}")
 
 
 # ----------------- Endpoints -----------------
@@ -308,9 +308,8 @@ async def process_workbook(req: ProcessRequest):
             "preview_count": min(len(ledger_mapping), 100),
         }
 
-    except FileNotFoundError as e:
-        logger.warning(f"[{job_id}] File not found: {e}")
-        raise HTTPException(404, f"File not found: {e}")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception(f"[{job_id}] Processing failed")
         await db.jobs.insert_one({
