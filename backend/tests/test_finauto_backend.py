@@ -12,9 +12,27 @@ from pathlib import Path
 BASE_URL = os.environ.get("REACT_APP_BACKEND_URL", "https://finstatement-ai.preview.emergentagent.com").rstrip("/")
 API = f"{BASE_URL}/api"
 
-TEST_FILES_DIR = Path("/tmp/test_files")
+TEST_FILES_DIR = Path("/app/backend/storage/test_fixtures")
 PREV_BS_XLS = TEST_FILES_DIR / "ACTION_SUPPLIERS_BS_2025.xls"
 CURR_TB_PDF = TEST_FILES_DIR / "TrialBal-Action-2026.pdf"
+
+
+def _ensure_fixtures():
+    """Seed test fixtures from known uploads. /tmp is ephemeral so use the persistent
+    storage path inside the app dir."""
+    import shutil
+    TEST_FILES_DIR.mkdir(parents=True, exist_ok=True)
+    if not PREV_BS_XLS.exists():
+        src = Path("/app/backend/storage/uploads/3f710dd6e76a.xls")
+        if src.exists():
+            shutil.copy2(src, PREV_BS_XLS)
+    if not CURR_TB_PDF.exists():
+        src = Path("/app/backend/storage/uploads/cda45d64f1b1.pdf")
+        if src.exists():
+            shutil.copy2(src, CURR_TB_PDF)
+
+
+_ensure_fixtures()
 PREV_TB_PDF = TEST_FILES_DIR / "Action-Suppliers-2025.pdf"
 
 

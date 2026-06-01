@@ -401,6 +401,7 @@ def apply_row_insertions(
             current_value=round(value, 2),
             sl_no=rule.get("sl_no"),
             prev_col_letter=prev_letter,
+            section_anchor=rule.get("section_anchor"),
         )
 
         if coord:

@@ -36,11 +36,33 @@ def _libreoffice_bin() -> str:
     return shutil.which("libreoffice") or shutil.which("soffice") or "libreoffice"
 
 
+def _ensure_libreoffice() -> bool:
+    """If LibreOffice is missing (ephemeral container drops it), reinstall via apt.
+    Returns True if available after the call. Uses a sentinel so we only try once
+    per process to avoid hammering apt on every conversion."""
+    if _libreoffice_available():
+        return True
+    # Try to install (Debian/Ubuntu pods)
+    try:
+        subprocess.run(
+            ["apt-get", "install", "-y", "--no-install-recommends",
+             "libreoffice-core", "libreoffice-calc", "libreoffice-common"],
+            capture_output=True, text=True, timeout=240,
+        )
+    except Exception:
+        pass
+    return _libreoffice_available()
+
+
 def convert_xls_to_xlsx(src: str, out_dir: str) -> str:
-    """Convert .xls to .xlsx using libreoffice headless. Returns output path."""
+    """Convert .xls to .xlsx using libreoffice headless. Returns output path.
+    Auto-reinstalls libreoffice if the container dropped it."""
     src_path = Path(src)
     if src_path.suffix.lower() == ".xlsx":
         return src
+
+    if not _libreoffice_available():
+        _ensure_libreoffice()
 
     if not _libreoffice_available():
         raise RuntimeError(
@@ -429,29 +451,69 @@ def _shift_formula_refs(formula: str, insert_at: int, target_sheet: str, current
 def insert_row_in_sheet(filepath: str, sheet: str, after_label: str, new_label: str,
                          current_col_letter: str, current_value: float,
                          sl_no: Optional[int] = None,
-                         prev_col_letter: Optional[str] = None) -> Optional[str]:
+                         prev_col_letter: Optional[str] = None,
+                         section_anchor: Optional[str] = None) -> Optional[str]:
     """
     Insert a new row after the row containing `after_label`. Properly handles:
       - merged cells that lie below or span the insertion point
       - same-sheet AND cross-sheet formula references (rows >= insert_at bumped by 1)
       - SUM ranges immediately above the inserted row (extended to include new row)
+
+    section_anchor: if given, the search for `after_label` starts ONLY after the row
+    containing this section anchor (e.g. "Other Non Current Assets" or "Note : 2.5").
+    Prevents matching unrelated rows with similar labels in other notes.
     """
     wb = openpyxl.load_workbook(filepath, data_only=False, keep_vba=False)
     if sheet not in wb.sheetnames:
         wb.close()
         return None
     ws = wb[sheet]
-    needle = after_label.lower().strip()
+    needle = (after_label or "").lower().strip()
+    section_needle = section_anchor.lower().strip() if section_anchor else None
+    insert_before_total = bool(section_anchor) and not needle
+
+    # Find section start row (if section_anchor given)
+    section_start = 1
+    if section_needle:
+        section_start = None
+        for r in range(1, (ws.max_row or 0) + 1):
+            for c in range(1, min(6, (ws.max_column or 0) + 1)):
+                v = ws.cell(row=r, column=c).value
+                if isinstance(v, str) and section_needle in v.lower():
+                    section_start = r + 1
+                    break
+            if section_start:
+                break
+        if section_start is None:
+            wb.close()
+            return None
 
     target_row = None
-    for r in range(1, (ws.max_row or 0) + 1):
-        for c in range(1, min(6, (ws.max_column or 0) + 1)):
-            v = ws.cell(row=r, column=c).value
-            if isinstance(v, str) and needle in v.lower():
-                target_row = r
+    if needle:
+        for r in range(section_start, (ws.max_row or 0) + 1):
+            for c in range(1, min(6, (ws.max_column or 0) + 1)):
+                v = ws.cell(row=r, column=c).value
+                if isinstance(v, str) and needle in v.lower():
+                    target_row = r
+                    break
+            if target_row:
                 break
-        if target_row:
-            break
+
+    # Fallback / `insert_before_total` mode: find the "Total" row of this section
+    # and insert ON it (so the new row appears just above Total). Robust to any
+    # label variant in the section's last data row.
+    if (not target_row) and section_needle:
+        for r in range(section_start, (ws.max_row or 0) + 1):
+            # Stop scanning at next "Note :" header
+            b_val = ws.cell(row=r, column=2).value
+            if isinstance(b_val, str) and re.match(r"\s*Note\s*:\s*\d", b_val, re.IGNORECASE):
+                break
+            a_val = ws.cell(row=r, column=1).value
+            if (isinstance(a_val, str) and "total" in a_val.lower()) or \
+               (isinstance(b_val, str) and "total" in b_val.lower()):
+                # Insert ON the Total row (Total shifts down by 1)
+                target_row = r - 1
+                break
 
     if not target_row:
         wb.close()
@@ -519,6 +581,47 @@ def insert_row_in_sheet(filepath: str, sheet: str, after_label: str, new_label: 
                 new_v = sum_pat.sub(_extend_if_needed, v)
                 if new_v != v:
                     cell.value = new_v
+
+    # --- Extend ADDITION-style totals: '=E64+E65' → '=E64+E65+E66' --------
+    # When a row is inserted INTO a section, a 'Total' row below using
+    # individual cell references must be augmented to include the new row.
+    # Find the Total row in the same column within next ~8 rows.
+    cell_ref_pat = re.compile(r"(?:^|(?<=[+\-=\(\s]))(\$?[A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_:])")
+    target_col_idx = openpyxl.utils.column_index_from_string(current_col_letter)
+
+    for scan_r in range(insert_at + 1, min(insert_at + 12, (ws.max_row or 0) + 1)):
+        # Section ends at next "Note :" header — stop scanning
+        b_val = ws.cell(row=scan_r, column=2).value
+        if isinstance(b_val, str) and re.match(r"\s*Note\s*:\s*\d", b_val, re.IGNORECASE):
+            break
+        a_val = ws.cell(row=scan_r, column=1).value
+        is_total_row = (
+            (isinstance(a_val, str) and "total" in a_val.lower()) or
+            (isinstance(b_val, str) and "total" in b_val.lower())
+        )
+        if not is_total_row:
+            continue
+
+        # Look at the formula in the current_col + prev_col on the total row
+        for col_letter in filter(None, [current_col_letter, prev_col_letter]):
+            col_idx = openpyxl.utils.column_index_from_string(col_letter)
+            cell = ws.cell(row=scan_r, column=col_idx)
+            v = cell.value
+            if not (isinstance(v, str) and v.startswith("=")):
+                continue
+            # Skip pure SUM-only formulas — already handled above
+            if v.upper().startswith("=SUM(") and "+" not in v.replace("=SUM(", "") and "-" not in v.replace("=SUM(", ""):
+                continue
+            # Check if any addition-style references touch the inserted region (rows < insert_at).
+            # If yes AND the inserted row's column matches, append `+<col><insert_at>`.
+            refs = [(c, ab, int(r)) for c, ab, r in cell_ref_pat.findall(v)]
+            same_col_refs = [r for c, _, r in refs if c.replace("$", "").upper() == col_letter.upper()]
+            if same_col_refs and any(r < insert_at + 1 for r in same_col_refs):
+                # Don't double-append if already present
+                new_ref = f"{col_letter}{insert_at}"
+                if new_ref not in v.replace("$", ""):
+                    cell.value = v + f"+{col_letter}{insert_at}"
+        break  # only update the FIRST total row found within section
 
     # --- Write new-row values -----------------------------------------------
     if sl_no is not None:

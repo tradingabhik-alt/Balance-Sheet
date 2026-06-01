@@ -3,25 +3,49 @@
   "insert_rows": [
     {
       "sheet": "Notes of BS (Liab)_Asst_PL",
-      "after_label": "addition during",
+      "section_anchor": "Other Non Current Assets",
+      "after_label": "during",
       "new_label": "Loans & Advances",
       "sl_no": 2,
       "tb_ledger": "Loans & Advances",
       "use": "tb_abs",
       "formula": "tb_match_dr_only('loan', 'advance') + tb_match_dr_dual('loan', 'advance')",
       "condition": "tb_match_dr_only('loan', 'advance') + tb_match_dr_dual('loan', 'advance') > 0",
-      "comment": "Loans & Advances (Asset row) = pure-Dr loan/advance ledger (the '(Asset)' variant or bare pure-Dr) + Dr portion of the dual Dr/Cr loan/advance ledger."
+      "comment": "Loans & Advances inserted in Other Non Current Assets schedule. section_anchor matches by section TITLE (not Note number) so it works whether template uses 'Note : 2.5' or 'Note : 6' numbering. If no 'during' anchor matches inside the section, fallback inserts just above the section Total row."
     },
     {
       "sheet": "Notes of BS (Liab)_Asst_PL",
-      "after_label": "addition during",
+      "section_anchor": "Other Currents Assets",
+      "after_label": "during",
+      "new_label": "Loans & Advances",
+      "sl_no": 2,
+      "tb_ledger": "Loans & Advances",
+      "use": "tb_abs",
+      "formula": "tb_match_dr_only('loan', 'advance') + tb_match_dr_dual('loan', 'advance')",
+      "condition": "tb_match_dr_only('loan', 'advance') + tb_match_dr_dual('loan', 'advance') > 0",
+      "comment": "Same as above but handles template typo 'Other Currents Assets' (extra 's')."
+    },
+    {
+      "sheet": "Notes of BS (Liab)_Asst_PL",
+      "section_anchor": "Other Non Current Assets",
+      "after_label": "during",
       "new_label": "Deposits",
       "sl_no": 3,
       "tb_ledger": "Deposits (Asset)",
       "use": "tb_abs",
       "formula": "tb_match_any('deposit')",
-      "condition": "tb_match_any('deposit') > 0",
-      "comment": "Inserts Deposits row in Other Non Current Assets schedule. Fires only if TB has a 'Deposit'-named ledger."
+      "condition": "tb_match_any('deposit') > 0"
+    },
+    {
+      "sheet": "Notes of BS (Liab)_Asst_PL",
+      "section_anchor": "Other Currents Assets",
+      "after_label": "during",
+      "new_label": "Deposits",
+      "sl_no": 3,
+      "tb_ledger": "Deposits (Asset)",
+      "use": "tb_abs",
+      "formula": "tb_match_any('deposit')",
+      "condition": "tb_match_any('deposit') > 0"
     }
   ],
   "rules": [
@@ -29,14 +53,14 @@
       "target_sheet": "Notes of BS (Liab)_Asst_PL",
       "target_label_contains": "Advance Against Land",
       "target_col": "current",
-      "formula": "tb_match_cr_only('advance', 'land') + tb_match_cr_only('advane', 'land') + tb_match_cr_only('adnance', 'land') + tb_match_cr_dual('loan', 'advance')",
-      "comment": "Advance Against Land (Other Current Liabilities) = Cr-only of Adv Against Land ledger (handles 'Advane'/'Adnance' typos) + Cr portion of dual Loans & Advances ledger."
+      "formula": "tb_match_cr_only('advance', 'land') + tb_match_cr_only('advane', 'land') + tb_match_cr_only('adnance', 'land') + tb_match_cr_dual('loan', 'advance') + tb_match_cr_only('loan', 'advance')",
+      "comment": "Advance Against Land cell = (Adv Land Cr-only typos) + Loan/Advance ledger's Cr value. tb_match_cr_dual covers entities with dual Dr/Cr loan ledgers (Alankar style); tb_match_cr_only covers entities where Tally has already netted to a pure-Cr balance (Accord style). They're mutually exclusive so summing is safe."
     },
     {
       "target_sheet": "Notes of BS (Liab)_Asst_PL",
       "target_label_contains": "Advane Against Land",
       "target_col": "current",
-      "formula": "tb_match_cr_only('advance', 'land') + tb_match_cr_only('advane', 'land') + tb_match_cr_only('adnance', 'land') + tb_match_cr_dual('loan', 'advance')",
+      "formula": "tb_match_cr_only('advance', 'land') + tb_match_cr_only('advane', 'land') + tb_match_cr_only('adnance', 'land') + tb_match_cr_dual('loan', 'advance') + tb_match_cr_only('loan', 'advance')",
       "comment": "Same; template typo 'Advane Against Land'."
     },
     {
@@ -61,10 +85,10 @@
     },
     {
       "target_sheet": "Notes of BS (Liab)_Asst_PL",
-      "target_label_contains": "addition during",
+      "target_label_contains": "Opeing Balance",
       "target_col": "current",
-      "formula": "0",
-      "comment": "Addition stays 0 — Loans & Advances is its own inserted row"
+      "formula": "tb_match_any('stock')",
+      "comment": "Handles template typo 'Opeing Balance'."
     },
     {
       "target_sheet": "Notes of BS (Liab)_Asst_PL",
